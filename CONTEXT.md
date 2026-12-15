@@ -136,9 +136,8 @@ rpm -qip pdf-editor-*.rpm | grep Size
 - **П.11** единый фиолетовый акцент: все activeBg тулбара, текущая страница миниатюр, рамка поворота/перетаскивания, --ring фокуса (globals.css).
 - **П.12** title/aria-label кнопкам навигации страниц и размеру шрифта; focus-visible кольца ToolButton.
 - Версия bump **2.0.8**, CHANGELOG обновлён.
-- Релиз v2.0.8 опубликован вручную (API): assets pdf-editor-2.0.8-x86_64.tar.gz + pdf-editor-2.0.8-1.el8.x86_64.rpm + SHA256SUMS.txt.
-- Первый прогон release.yml в CI упал: bun не выполняет postinstall Electron (дистрибутив не скачан) + `dnf install nodejs20` не находится в AlmaLinux 8. Исправлено: build-electron.sh сам запускает `node install.js`, workflow ставит nodejs через module enable. Тег v2.0.8 перепривязан к коммиту 789b171 — CI пересобрал и перезалил assets (overwrite_files: true).
-- Итог: релиз v2.0.8 = CI-сборка из тега. Токен релиза: РЕКОМЕНДАЦИЯ — revoke после релиза.
+- Релиз **v2.0.8** = сборка CI из тега (release.yml, 3 прогона: 2 фикса workflow — postinstall Electron и путь к tar.gz). Assets: pdf-editor-2.0.8-x86_64.tar.gz + pdf-editor-2.0.8-1.el8.x86_64.rpm + SHA256SUMS.txt (sha256 загруженного RPM сверен с SHA256SUMS.txt — совпадает). Тег v2.0.8 = 6c8e026.
+- Токен релиза: РЕКОМЕНДАЦИЯ — revoke после релиза.
 
 ### Сессия 2026-12-15 (ранняя)
 - План: пункты 1–7 (🔴) + 8–12 (🟡 Этап 0) → релиз **2.0.8**.
