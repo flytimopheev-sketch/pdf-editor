@@ -83,6 +83,11 @@ cp "$PROJECT_DIR/electron/preload.js" "$PACKAGE_DIR/electron/preload.js"
 
 # Copy Electron binary
 ELECTRON_DIR="$PROJECT_DIR/node_modules/electron/dist"
+if [ ! -f "$ELECTRON_DIR/electron" ]; then
+  # bun не всегда выполняет postinstall-скрипты — скачиваем бинарник явно
+  echo "  Electron dist не найден — запускаем install.js..."
+  (cd "$PROJECT_DIR/node_modules/electron" && node install.js)
+fi
 if [ -d "$ELECTRON_DIR" ]; then
   mkdir -p "$PACKAGE_DIR/electron/electron"
   cp -r "$ELECTRON_DIR"/* "$PACKAGE_DIR/electron/electron/"

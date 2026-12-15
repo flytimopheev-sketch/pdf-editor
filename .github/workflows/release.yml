@@ -21,8 +21,8 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          dnf install -y git python3 rpm-build tar gzip nodejs20 npm || \
-          (dnf module enable -y nodejs:20 && dnf install -y git python3 rpm-build tar gzip nodejs npm)
+          dnf module enable -y nodejs:20 || true
+          dnf install -y git python3 rpm-build tar gzip nodejs npm
 
       - uses: actions/checkout@v7
 
