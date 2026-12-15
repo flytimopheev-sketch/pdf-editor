@@ -1,13 +1,8 @@
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    open-pull-requests-limit: 5
-    labels:
-      - "dependencies"
-
+  # Зависимости npm/bun: Dependabot не умеет bun.lock (обновления падают).
+  # Обновления пакетов делаются вручную: bun update / bun outdated.
+  # Здесь остаётся только экосистема GitHub Actions.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
