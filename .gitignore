@@ -80,3 +80,6 @@ db/custom.db*
 /dist-electron/
 /*.tar.gz
 /*.rpm
+
+# Артефакты релиза (выкладываются в Release, в репозиторий не попадают)
+/SHA256SUMS.txt

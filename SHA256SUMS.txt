@@ -1,2 +1,0 @@
-41cfe9fcdd9cc061b34df17410e0df3541d472e1e8ab58b0ee138fa4dcb3db06  pdf-editor-2.0.8-x86_64.tar.gz
-014cee34ce45ca86f159f306a8215d89e3f052af8cd604f1b029fdfad790aac5  pdf-editor-2.0.8-1.el8.x86_64.rpm
