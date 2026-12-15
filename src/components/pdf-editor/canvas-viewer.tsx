@@ -1847,7 +1847,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
           {rotation !== 0 && (
             <div className="absolute top-2 left-2 z-10">
-              <div className="bg-amber-500/90 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full font-medium">
+              <div className="bg-violet-500/90 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full font-medium">
                 {rotation}°
               </div>
             </div>
@@ -1871,7 +1871,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
           {draggingFragment && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10">
-              <div className="bg-amber-500/90 backdrop-blur-sm text-white text-xs px-4 py-1.5 rounded-full shadow-lg font-medium">
+              <div className="bg-violet-500/90 backdrop-blur-sm text-white text-xs px-4 py-1.5 rounded-full shadow-lg font-medium">
                 ✋ Перемещение — отпустите для размещения
               </div>
             </div>

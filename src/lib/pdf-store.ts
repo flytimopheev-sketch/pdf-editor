@@ -811,6 +811,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     );
     const pdfjsLib = await initPdfJs();
     const doc = await pdfjsLib.getDocument({ data: newBytes.slice() }).promise;
+    const oldDoc = get().pdfJsDoc;
     const pageOrder = Array.from({ length: doc.numPages }, (_, i) => i + 1);
     set({
       pdfFile: newBytes,
@@ -821,6 +822,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       pageSelections: [],
       docVersion: get().docVersion + 1,
     });
+    // Прежний pdf.js-документ больше никому не нужен — освобождаем память
+    destroyPdfJsDoc(oldDoc);
   },
 
   setCurrentPage: (page) => {
@@ -1066,6 +1069,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       const pdfjsLib = await initPdfJs();
       const doc = await pdfjsLib.getDocument({ data: newBytes.slice() }).promise;
 
+      const oldDoc = get().pdfJsDoc;
       set({
         pdfFile: newBytes, pdfJsDoc: doc, totalPages: newTotal,
         docVersion: get().docVersion + 1,
@@ -1081,6 +1085,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         currentPage: Math.min(currentPage, newTotal),
         isProcessing: false,
       });
+      // Прежний pdf.js-документ заменён новым байтовым набором — освобождаем прокси
+      destroyPdfJsDoc(oldDoc);
     } catch (err) {
       console.error('deletePages error:', err);
       toastError('Ошибка при удалении страниц', String(err));
@@ -1199,6 +1205,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         ocrDocVersion: -1,
         isProcessing: false,
       });
+      // Прежний документ (pdfJsDoc, захваченный в начале) заменён — освобождаем прокси
+      destroyPdfJsDoc(pdfJsDoc);
       if (failed.length > 0) {
         toastInfo(
           `Добавлено страниц: ${added}`,

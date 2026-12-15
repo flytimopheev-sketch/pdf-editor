@@ -64,7 +64,7 @@ function ThumbnailItem({
         className={cn(
           "block w-full rounded-lg transition-all duration-200 overflow-hidden cursor-pointer",
           isCurrent && !isSelected
-            ? "ring-2 ring-emerald-500/60 ring-offset-1 shadow-sm"
+            ? "ring-2 ring-violet-500/70 ring-offset-1 shadow-sm"
             : isSelected
               ? "ring-2 ring-violet-500/60 ring-offset-1 shadow-sm"
               : "ring-1 ring-slate-200/80 hover:ring-slate-300 hover:shadow-sm"

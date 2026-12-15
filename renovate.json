@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Автообновление зависимостей (ROADMAP п. 6). Renovate поддерживает bun.lock, Dependabot — нет.",
+  "extends": [
+    "config:best-practices",
+    ":semanticCommits"
+  ],
+  "timezone": "Europe/Moscow",
+  "schedule": ["before 9am on monday"],
+  "packageRules": [
+    {
+      "description": "Electron: только мажорные обновления вручную (проверка glibc 2.28 РЕД ОС 8 и регрессий)",
+      "matchPackageNames": ["electron"],
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Минорные/патченные обновления — объединять в один PR",
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "minor-and-patch",
+      "automerge": false
+    },
+    {
+      "description": "GitHub Actions — автоматическое обновление",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 9am on the first day of the month"]
+  }
+}

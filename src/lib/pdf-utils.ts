@@ -23,20 +23,22 @@ export function base64ToUint8Array(base64: string): Uint8Array {
 }
 
 // Map of common font names to pdf-lib standard fonts
-export function getFontFamily(fontName: string): keyof typeof StandardFonts {
-  const fontMap: Record<string, keyof typeof StandardFonts> = {
-    "Times New Roman": "TimesRoman",
-    "Arial": "Helvetica",
-    "Helvetica": "Helvetica",
-    "Courier New": "Courier",
-    "Georgia": "TimesRoman",
-    "Verdana": "Helvetica",
-    "Palatino": "TimesRoman",
-    "Garamond": "TimesRoman",
-    "Bookman": "TimesRoman",
-    "Comic Sans MS": "Courier",
+export function getFontFamily(fontName: string): StandardFonts {
+  // ВАЖНО: embedFont() ждёт ЗНАЧЕНИЕ enum ("Times-Roman"), а не ключ ("TimesRoman") —
+  // иначе pdf-lib считает шрифт кастомным и требует fontkit.
+  const fontMap: Record<string, StandardFonts> = {
+    "Times New Roman": StandardFonts.TimesRoman,
+    "Arial": StandardFonts.Helvetica,
+    "Helvetica": StandardFonts.Helvetica,
+    "Courier New": StandardFonts.Courier,
+    "Georgia": StandardFonts.TimesRoman,
+    "Verdana": StandardFonts.Helvetica,
+    "Palatino": StandardFonts.TimesRoman,
+    "Garamond": StandardFonts.TimesRoman,
+    "Bookman": StandardFonts.TimesRoman,
+    "Comic Sans MS": StandardFonts.Courier,
   };
-  return fontMap[fontName] || "Helvetica";
+  return fontMap[fontName] || StandardFonts.Helvetica;
 }
 
 export function hexToRgb(hex: string): { r: number; g: number; b: number } {

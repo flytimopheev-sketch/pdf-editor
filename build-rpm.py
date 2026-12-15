@@ -36,11 +36,13 @@ def main() -> int:
         return 1
 
     RPMBUILD = shutil.which("rpmbuild")
+    RPMTOOL = None
     if RPMBUILD is None:
         # Переносной rpmtool (обёртка над локально извлечённым rpmbuild, без root)
         for candidate in ("/tmp/rpmtool/rpmbuild.sh", "/tmp/rpm-toolchain/root/usr/bin/rpmbuild"):
             if os.path.exists(candidate) and os.access(candidate, os.X_OK):
                 RPMBUILD = candidate
+                RPMTOOL = "/tmp/rpmtool/root/usr/lib/rpm"
                 break
     if RPMBUILD is None:
         print("ОШИБКА: rpmbuild не найден в PATH")
@@ -59,16 +61,12 @@ def main() -> int:
         tar.add(PACKAGE_DIR, arcname=f"{APP_NAME}-{VERSION}")
 
     print("[2/2] Сборка RPM (rpmbuild -bb) ...")
-    cmd = [
-        RPMBUILD, "-bb",
-        # Поддержка окружений без системного /usr/lib/rpm (rcfile из локального набора)
-        "--rcfile", "/tmp/rpmtool/root/usr/lib/rpm/rpmrc",
-        "--macros", "/tmp/rpmtool/root/usr/lib/rpm/macros",
+    # Общие --define для системного rpmbuild и переносного rpmtool
+    common_defines = [
         "--define", f"_topdir {TOPDIR}",
         "--define", f"_dbpath {TOPDIR}/RPMDB",
         "--define", f"_buildrootdir {TOPDIR}/BUILDROOT",
         "--define", f"buildroot {TOPDIR}/BUILDROOT/%{{NAME}}-%{{VERSION}}-%{{RELEASE}}.%{{_arch}}",
-        "--define", f"_rpmconfigdir /tmp/rpmtool/root/usr/lib/rpm",
         "--define", f"_tmppath {TOPDIR}/TMP",
         "--define", "_binary_payload w9.gzdio",   # gzip — совместимо с rpm 4.14 (РЕД ОС 8)
         "--define", "__os_install_post %{nil}",   # без strip/brp-скриптов
@@ -103,18 +101,30 @@ def main() -> int:
         "--define", "_target x86_64-redhat-linux",
         "--define", "_target_platform x86_64-redhat-linux",
         "--define", "_build_platform x86_64-redhat-linux",
-        str(SPEC),
     ]
+    if RPMTOOL:
+        # Переносной rpmtool: rcfile/macros из локального набора (сборка без root)
+        cmd = [RPMBUILD, "-bb",
+               "--rcfile", f"{RPMTOOL}/rpmrc",
+               "--macros", f"{RPMTOOL}/macros",
+               "--define", f"_rpmconfigdir {RPMTOOL}"] + common_defines + [str(SPEC)]
+        extra_env = {
+            # rpmuncompress и другие хелперы ищут конфиг в /usr/lib/rpm —
+            # направляем их в локальный набор
+            "RPM_CONFIGDIR": RPMTOOL,
+            "LD_LIBRARY_PATH": "/tmp/rpmtool/root/usr/lib/x86_64-linux-gnu"
+            + (":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else ""),
+            "PATH": "/tmp/rpmtool/root/usr/bin:" + os.environ.get("PATH", ""),
+        }
+    else:
+        # Системный rpmbuild (РЕД ОС с rpm-build, CI-контейнер AlmaLinux 8)
+        cmd = [RPMBUILD, "-bb"] + common_defines + [str(SPEC)]
+        extra_env = {}
     result = subprocess.run(
         cmd,
         env={
             **os.environ,
-            # rpmuncompress и другие хелперы ищут конфиг в /usr/lib/rpm —
-            # направляем их в локальный набор (сборка без root)
-            "RPM_CONFIGDIR": "/tmp/rpmtool/root/usr/lib/rpm",
-            "LD_LIBRARY_PATH": "/tmp/rpmtool/root/usr/lib/x86_64-linux-gnu"
-            + (":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else ""),
-            "PATH": "/tmp/rpmtool/root/usr/bin:" + os.environ.get("PATH", ""),
+            **extra_env,
         },
     )
     if result.returncode != 0:

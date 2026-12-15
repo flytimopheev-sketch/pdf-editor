@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PDFDocument, rgb, StandardFonts, degrees } from "pdf-lib";
 
-const FONT_MAP: Record<string, string> = {
-  "Times New Roman": "TimesRoman",
-  "Arial": "Helvetica",
-  "Helvetica": "Helvetica",
-  "Courier New": "Courier",
-  "Georgia": "TimesRoman",
-  "Verdana": "Helvetica",
-  "Palatino": "TimesRoman",
-  "Garamond": "TimesRoman",
-  "Bookman": "TimesRoman",
-  "Comic Sans MS": "Courier",
+const FONT_MAP: Record<string, StandardFonts> = {
+  // Значения enum (embedFont ждёт "Times-Roman", а не ключ "TimesRoman")
+  "Times New Roman": StandardFonts.TimesRoman,
+  "Arial": StandardFonts.Helvetica,
+  "Helvetica": StandardFonts.Helvetica,
+  "Courier New": StandardFonts.Courier,
+  "Georgia": StandardFonts.TimesRoman,
+  "Verdana": StandardFonts.Helvetica,
+  "Palatino": StandardFonts.TimesRoman,
+  "Garamond": StandardFonts.TimesRoman,
+  "Bookman": StandardFonts.TimesRoman,
+  "Comic Sans MS": StandardFonts.Courier,
 };
 
 function hexToRgb(hex: string) {
@@ -64,8 +65,7 @@ export async function POST(request: NextRequest) {
       if (pageIndex >= 0 && pageIndex < pages.length) {
         const page = pages[pageIndex];
         const { height } = page.getSize();
-        const fontKey = (FONT_MAP[a.font] || "Helvetica") as keyof typeof StandardFonts;
-        const font = await pdfDoc.embedFont(fontKey);
+        const font = await pdfDoc.embedFont(FONT_MAP[a.font] || StandardFonts.Helvetica);
         const color = hexToRgb(a.color);
         try {
           page.drawText(a.text, {

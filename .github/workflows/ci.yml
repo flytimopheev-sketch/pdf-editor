@@ -8,7 +8,7 @@ on:
 
 jobs:
   checks:
-    name: lint + typecheck + build
+    name: lint + typecheck + test + build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -25,6 +25,9 @@ jobs:
 
       - name: Typecheck
         run: bunx tsc --noEmit
+
+      - name: Unit tests
+        run: bun test tests/
 
       - name: Build (Next.js standalone)
         run: bun run build

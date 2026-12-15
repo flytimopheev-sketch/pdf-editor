@@ -41,14 +41,16 @@ type ColorGroup = 'file' | 'rotate' | 'tool' | 'page' | 'zoom' | 'adjust' | 'dra
 const GROUP_COLORS: Record<ColorGroup, {
   bg: string; hoverBg: string; text: string; activeBg: string; activeText: string;
 }> = {
-  file:    { bg: 'bg-emerald-50/80', hoverBg: 'hover:bg-emerald-100', text: 'text-emerald-600', activeBg: 'bg-emerald-500', activeText: 'text-white' },
-  rotate:  { bg: 'bg-amber-50/80',   hoverBg: 'hover:bg-amber-100',   text: 'text-amber-600',   activeBg: 'bg-amber-500',   activeText: 'text-white' },
+  // П.11 ROADMAP: ЕДИНЫЙ акцент — любое активное состояние фиолетовое,
+  // фоновые тинты групп остаются для ориентации
+  file:    { bg: 'bg-emerald-50/80', hoverBg: 'hover:bg-emerald-100', text: 'text-emerald-600', activeBg: 'bg-violet-500', activeText: 'text-white' },
+  rotate:  { bg: 'bg-amber-50/80',   hoverBg: 'hover:bg-amber-100',   text: 'text-amber-600',   activeBg: 'bg-violet-500', activeText: 'text-white' },
   tool:    { bg: 'bg-violet-50/80',  hoverBg: 'hover:bg-violet-100',  text: 'text-violet-600',  activeBg: 'bg-violet-500',  activeText: 'text-white' },
-  page:    { bg: 'bg-rose-50/80',    hoverBg: 'hover:bg-rose-100',    text: 'text-rose-600',    activeBg: 'bg-rose-500',    activeText: 'text-white' },
-  zoom:    { bg: 'bg-slate-50/80',   hoverBg: 'hover:bg-slate-100',   text: 'text-slate-600',   activeBg: 'bg-slate-500',   activeText: 'text-white' },
-  adjust:  { bg: 'bg-sky-50/80',    hoverBg: 'hover:bg-sky-100',    text: 'text-sky-600',    activeBg: 'bg-sky-500',    activeText: 'text-white' },
-  draw:    { bg: 'bg-teal-50/80',    hoverBg: 'hover:bg-teal-100',    text: 'text-teal-600',    activeBg: 'bg-teal-500',    activeText: 'text-white' },
-  export:  { bg: 'bg-indigo-50/80',  hoverBg: 'hover:bg-indigo-100',  text: 'text-indigo-600',  activeBg: 'bg-indigo-500',  activeText: 'text-white' },
+  page:    { bg: 'bg-rose-50/80',    hoverBg: 'hover:bg-rose-100',    text: 'text-rose-600',    activeBg: 'bg-violet-500',  activeText: 'text-white' },
+  zoom:    { bg: 'bg-slate-50/80',   hoverBg: 'hover:bg-slate-100',   text: 'text-slate-600',   activeBg: 'bg-violet-500',  activeText: 'text-white' },
+  adjust:  { bg: 'bg-sky-50/80',    hoverBg: 'hover:bg-sky-100',    text: 'text-sky-600',    activeBg: 'bg-violet-500',    activeText: 'text-white' },
+  draw:    { bg: 'bg-teal-50/80',    hoverBg: 'hover:bg-teal-100',    text: 'text-teal-600',    activeBg: 'bg-violet-500',    activeText: 'text-white' },
+  export:  { bg: 'bg-indigo-50/80',  hoverBg: 'hover:bg-indigo-100',  text: 'text-indigo-600',  activeBg: 'bg-violet-500',  activeText: 'text-white' },
 };
 
 // ── ToolButton ────────────────────────────────────────────────────────
@@ -95,6 +97,7 @@ function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool
           className={[
             'inline-flex items-center justify-center w-8 h-8 rounded-lg',
             'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1',
             bgClass,
             colors.hoverBg,
             textClass,
@@ -1664,7 +1667,10 @@ export function Toolbar() {
 
           {/* ── 9. Text settings ─────────────────────────────────── */}
           <Select value={currentFont} onValueChange={setFont}>
-            <SelectTrigger className="h-7 w-[130px] text-xs border-slate-200 bg-slate-50/50 rounded-lg">
+            <SelectTrigger
+              title={currentFont}
+              className="h-7 w-[150px] text-xs border-slate-200 bg-slate-50/50 rounded-lg"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -1711,6 +1717,8 @@ export function Toolbar() {
             <PopoverTrigger asChild>
               <button
                 type="button"
+                title="Размер шрифта"
+                aria-label="Размер шрифта"
                 className={[
                   'inline-flex items-center justify-center h-7 px-2 rounded-lg',
                   'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',

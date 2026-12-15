@@ -1,0 +1,72 @@
+name: Release
+
+# Автосборка релиза (ROADMAP п. 5):
+# тег v* → контейнер AlmaLinux 8 (glibc 2.28, как РЕД ОС 8) →
+# tar.gz + RPM el8 + SHA256SUMS.txt → assets в GitHub Release.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: RPM el8 + tar.gz (AlmaLinux 8)
+    runs-on: ubuntu-latest
+    container:
+      image: almalinux:8
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y git python3 rpm-build tar gzip nodejs20 npm || \
+          (dnf module enable -y nodejs:20 && dnf install -y git python3 rpm-build tar gzip nodejs npm)
+
+      - uses: actions/checkout@v7
+
+      - name: Setup bun
+        run: npm install -g bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "0"
+
+      - name: Lint + typecheck + tests
+        run: |
+          bun run lint
+          bunx tsc --noEmit
+          bun test tests/
+
+      - name: Build Electron package (tar.gz)
+        run: bash build-electron.sh
+
+      - name: Build RPM el8
+        run: python3 build-rpm.py
+
+      - name: Collect artifacts + SHA256
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          mkdir -p release
+          cp "dist-electron/pdf-editor-${VERSION}-x86_64.tar.gz" release/ 2>/dev/null || true
+          cp pdf-editor-"${VERSION}"-1.el8.x86_64.rpm release/ 2>/dev/null || true
+          # резервный глоб-паттерн на случай иного релиза
+          ls -la release/
+          cd release
+          sha256sum *.tar.gz *.rpm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release and upload assets
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Редактор PDF ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          overwrite_files: true
+          files: |
+            release/*.tar.gz
+            release/*.rpm
+            release/SHA256SUMS.txt

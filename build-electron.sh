@@ -15,7 +15,14 @@ PACKAGE_DIR="$BUILD_DIR/$PACKAGE_NAME"
 echo "Версия из package.json: $VERSION"
 
 echo "[1/4] Building Next.js standalone..."
-(cd "$PROJECT_DIR" && /usr/local/bin/bun run build)
+# bun, если доступен (локальная сборка / CI), иначе npx next build
+if command -v bun >/dev/null 2>&1; then
+  (cd "$PROJECT_DIR" && bun run build)
+elif [ -x /usr/local/bin/bun ]; then
+  (cd "$PROJECT_DIR" && /usr/local/bin/bun run build)
+else
+  (cd "$PROJECT_DIR" && npx next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/)
+fi
 
 # Вычищаем sourcemap'ы из production-сборки (п.18 ROADMAP)
 find "$PROJECT_DIR/.next/standalone" -name "*.map" -type f -delete 2>/dev/null || true

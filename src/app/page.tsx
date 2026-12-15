@@ -1861,10 +1861,17 @@ export default function HomePage() {
             </div>
             <div className="absolute inset-0 rounded-xl ring-1 ring-inset ring-white/25 pointer-events-none" />
           </div>
-          <div>
-            <h1 className="text-sm font-bold text-slate-800 tracking-tight">Редактор PDF</h1>
-            <p className="text-[10px] text-slate-400 font-medium leading-tight hidden sm:block">
-              Профессиональное редактирование документов
+          <div className="min-w-0">
+            {/* П.8 ROADMAP: «Редактор PDF» остаётся только в заголовке окна (OS);
+                 в шапке приложения — имя открытого файла */}
+            <h1
+              className="text-sm font-bold text-slate-800 tracking-tight truncate max-w-[320px]"
+              title={fileName || "Редактор PDF"}
+            >
+              {fileName || "Редактор PDF"}
+            </h1>
+            <p className="text-[10px] text-slate-600 font-medium leading-tight hidden sm:block">
+              {pdfFile ? `Страница ${currentPage} из ${totalPages}` : "Профессиональное редактирование документов"}
             </p>
           </div>
           <Popover>
@@ -1872,14 +1879,14 @@ export default function HomePage() {
               <button
                 type="button"
                 aria-label="Настройки темы"
-                className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
               >
                 <Palette className="h-3 w-3" />
                 <span className="hidden md:inline">Тема</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-44 p-1.5 max-h-[320px] overflow-y-auto" side="bottom" align="start">
-              <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold px-2 py-1">Тема оформления</p>
+              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold px-2 py-1">Тема оформления</p>
               {THEMES.map((t) => (
                 <button
                   key={t.id}
@@ -1905,14 +1912,14 @@ export default function HomePage() {
               <button
                 type="button"
                 aria-label="Горячие клавиши"
-                className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
               >
                 <Keyboard className="h-3 w-3" />
                 <span className="hidden lg:inline">Горячие клавиши</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-64 p-3" side="bottom" align="start">
-              <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-2">Горячие клавиши</p>
+              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">Горячие клавиши</p>
               <div className="space-y-1">
                 {[
                   ["Ctrl + O", "Открыть PDF"],
@@ -1942,7 +1949,7 @@ export default function HomePage() {
               <button
                 type="button"
                 aria-label="О программе"
-                className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
               >
                 <Info className="h-3 w-3" />
                 <span className="hidden md:inline">О программе</span>
@@ -1991,7 +1998,7 @@ export default function HomePage() {
                     <Mail className="h-3.5 w-3.5" />
                   </span>
                   <span className="min-w-0">
-                    <span className="block text-[9px] uppercase tracking-wider text-slate-400 font-semibold">Обратная связь · разработчик</span>
+                    <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">Обратная связь · разработчик</span>
                     <span className="block text-xs font-medium text-slate-700 truncate">flytimopheev@gmail.com</span>
                   </span>
                 </a>
@@ -2012,7 +2019,7 @@ export default function HomePage() {
                   ))}
                 </div>
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-                  <p className="text-[10px] text-slate-400">Для РЕД ОС (x86_64) · {new Date().getFullYear()}</p>
+                  <p className="text-[10px] text-slate-500">Для РЕД ОС (x86_64) · {new Date().getFullYear()}</p>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
                       Лицензия MIT
@@ -2038,7 +2045,7 @@ export default function HomePage() {
             </Badge>
           )}
           {hasRotation && (
-            <Badge variant="secondary" className="text-[10px] px-2.5 py-0.5 bg-amber-50 text-amber-700 border-amber-200/80 rounded-full font-medium">
+            <Badge variant="secondary" className="text-[10px] px-2.5 py-0.5 bg-violet-50 text-violet-700 border-violet-200/80 rounded-full font-medium">
               <Crop className="h-3 w-3 mr-1" /> {normRotation}°
             </Badge>
           )}
@@ -2058,7 +2065,7 @@ export default function HomePage() {
               <span className="text-[10px] font-mono text-slate-500 font-medium">{pickedColor}</span>
             </div>
           )}
-          {fileName && <span className="text-[11px] text-slate-500 truncate max-w-[200px] font-medium bg-white px-2.5 py-1 rounded-lg border border-slate-200/60 shadow-sm">{fileName}</span>}
+          {/* Имя файла переехало в заголовок слева (п.8 ROADMAP) — дубликат справа убран */}
         </div>
       </header>
 
@@ -2070,7 +2077,7 @@ export default function HomePage() {
         {/* Thumbnails sidebar */}
         {pdfFile && (
           <div className="w-[120px] border-r border-slate-200/60 bg-white flex flex-col shrink-0">
-            <div className="text-[10px] font-semibold text-slate-400 uppercase tracking-widest px-2.5 py-2 border-b border-slate-100">
+            <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-widest px-2.5 py-2 border-b border-slate-100">
               Страницы
             </div>
             <ThumbnailSidebar target="primary" />
@@ -2089,6 +2096,8 @@ export default function HomePage() {
                   className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
                   onClick={() => goToPage(1)}
                   disabled={currentPage <= 1}
+                  title="Первая страница"
+                  aria-label="Первая страница"
                 >
                   <ChevronsLeft className="h-3.5 w-3.5" />
                 </Button>
@@ -2098,6 +2107,8 @@ export default function HomePage() {
                   className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
                   onClick={() => goToPage(currentPage - 1)}
                   disabled={currentPage <= 1}
+                  title="Предыдущая страница"
+                  aria-label="Предыдущая страница"
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </Button>
@@ -2117,6 +2128,8 @@ export default function HomePage() {
                   className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
                   onClick={() => goToPage(currentPage + 1)}
                   disabled={currentPage >= totalPages}
+                  title="Следующая страница"
+                  aria-label="Следующая страница"
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </Button>
@@ -2126,6 +2139,8 @@ export default function HomePage() {
                   className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
                   onClick={() => goToPage(totalPages)}
                   disabled={currentPage >= totalPages}
+                  title="Последняя страница"
+                  aria-label="Последняя страница"
                 >
                   <ChevronsRight className="h-3.5 w-3.5" />
                 </Button>
