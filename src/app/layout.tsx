@@ -3,14 +3,18 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 
+// П.35 ROADMAP: современный UI-шрифт. Geist — геометрический sans
+// (близок к Inter), самодостаточно хостится внутри сборки (офлайн-требование
+// РЕД ОС — внешние CDN не используются). Добавлена кириллица: ранее шрифт
+// подключался только с латиницей и русский текст рисовался системным serif.
 const geistSans = Geist({
   variable: "--font-geist-sans",
-  subsets: ["latin"],
+  subsets: ["latin", "cyrillic"],
 });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
-  subsets: ["latin"],
+  subsets: ["latin", "cyrillic"],
 });
 
 export const metadata: Metadata = {
@@ -28,15 +32,18 @@ export const metadata: Metadata = {
   },
 };
 
-/** Применяет сохранённую тему до гидрации — без мигания */
+/** Применяет сохранённые тему и язык до гидрации — без мигания */
 const themeInitScript = `
 (function(){
   try {
     var t = localStorage.getItem("pdf-editor-theme");
-    if (!t) return;
-    var classes = document.documentElement.classList;
-    if (t === "dark") { classes.add("dark"); }
-    else if (t && t !== "light") { classes.add("theme-" + t); }
+    if (t) {
+      var classes = document.documentElement.classList;
+      if (t === "dark") { classes.add("dark"); }
+      else if (t !== "light") { classes.add("theme-" + t); }
+    }
+    var lang = localStorage.getItem("pdf-editor-lang");
+    if (lang) { document.documentElement.lang = lang; }
   } catch (e) {}
 })();
 `;
@@ -52,7 +59,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
+        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased bg-background text-foreground`}
       >
         {children}
         <Toaster />

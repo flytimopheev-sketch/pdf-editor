@@ -1,3 +1,7 @@
+"use client";
+
+import { useEffect, useReducer } from "react";
+
 /**
  * Лёгкая локализация интерфейса (ROADMAP п. 21).
  *
@@ -410,4 +414,14 @@ export function t(key: string, vars?: string[] | number[]): string {
 /** Число страниц: 1 страница / 2 страницы / 5 страниц (ru) — en: page(s) */
 export function pluralPages(n: number): string {
   return t(n === 1 ? "страница" : "стр.");
+}
+
+/**
+ * Хук-подписка на язык: заставляет компонент перерисоваться при смене
+ * языка (t() — обычная функция, React сам по себе о смене не узнаёт).
+ */
+export function useLang(): Lang {
+  const [, force] = useReducer((c: number) => c + 1, 0);
+  useEffect(() => subscribeLang(force), [force]);
+  return getLang();
 }

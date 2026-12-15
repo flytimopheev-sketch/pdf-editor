@@ -151,13 +151,18 @@ export async function compressPdf(
   return pdfDoc.save(saveOptions);
 }
 
-export function captureCanvasFragment(
+/**
+ * Захват фрагмента канваса. Возвращает Promise<objectURL> —
+ * Blob вместо base64 (ROADMAP п. 14: минус ~37 % памяти и ноль
+ * копий строки). URL регистрируется в fragment-store реестре.
+ */
+export async function captureCanvasFragment(
   canvas: HTMLCanvasElement,
   x: number,
   y: number,
   width: number,
   height: number
-): string {
+): Promise<string> {
   const ctx = canvas.getContext("2d");
   if (!ctx) return "";
   
@@ -172,7 +177,11 @@ export function captureCanvasFragment(
   
   tempCtx.putImageData(imageData, 0, 0);
   
-  return tempCanvas.toDataURL("image/png");
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    tempCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png")
+  );
+  const { registerBlobUrl } = await import("./fragment-store");
+  return registerBlobUrl(blob);
 }
 
 export function pickColorFromCanvas(

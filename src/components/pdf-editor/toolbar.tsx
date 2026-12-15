@@ -1,5 +1,17 @@
 'use client';
 
+/**
+ * Тулбар (ROADMAP п. 21/23/24/29/33).
+ *
+ * П.23 — группировка с разделителями: файл/история · поворот · инструменты ·
+ * страницы · масштаб · поиск/экспорт.
+ * П.24 — прогрессивное раскрытие: второстепенные инструменты собраны в меню
+ * «⋯» (Ещё инструменты).
+ * П.29 — в режиме «Просмотр» инструменты редактирования заблокированы.
+ * П.33 — единый набор иконок Lucide 20×20 с одинаковой толщиной линии.
+ * П.16 — точечные селекторы zustand вместо подписки на весь store.
+ */
+
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import {
   Type, Pipette, ClipboardPaste, Save, FolderOpen, Undo2, Redo2, History, ZoomIn, ZoomOut,
@@ -7,8 +19,8 @@ import {
   RotateCcw, RotateCw, Wand2, BoxSelect, SunMedium, SlidersHorizontal, Pen,
   Highlighter, Underline, StickyNote, Search, Printer, FileDown,
   FileSpreadsheet, Signature, ChevronUp, ChevronDown, X, FileImage, Crop,
-  FileX2, Download, Upload, AlertTriangle, Layers, SearchX, Loader2,
-  Sun, Moon, Droplets, FilePlus2,
+  FileX2, Download, Upload, Layers, SearchX, Loader2,
+  Sun, Moon, Droplets, FilePlus2, MoreHorizontal, Command as CommandIcon, Strikethrough, Scissors,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -22,7 +34,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Badge } from '@/components/ui/badge';
-import { Slider } from '@/components/ui/slider';
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
@@ -30,6 +41,8 @@ import { usePdfEditorStore, FONT_LIST } from '@/lib/pdf-store';
 import { convertAndOpenImages } from '@/lib/image-to-pdf';
 import { ocrPage } from '@/lib/ocr-client';
 import { useToast } from '@/hooks/use-toast';
+import { t, useLang } from '@/lib/i18n';
+import { openCommandPalette } from '@/components/pdf-editor/command-palette';
 import type {
   FlatSearchItem, SignatureTemplate, SearchMatch, TextLineItem, OcrWordItem, FragmentData,
 } from '@/lib/pdf-store';
@@ -52,6 +65,9 @@ const GROUP_COLORS: Record<ColorGroup, {
   draw:    { bg: 'bg-teal-50/80',    hoverBg: 'hover:bg-teal-100',    text: 'text-teal-600',    activeBg: 'bg-violet-500',    activeText: 'text-white' },
   export:  { bg: 'bg-indigo-50/80',  hoverBg: 'hover:bg-indigo-100',  text: 'text-indigo-600',  activeBg: 'bg-violet-500',  activeText: 'text-white' },
 };
+
+/** П.33: единая толщина линии иконок (Lucide по умолчанию 2 — здесь 1.75) */
+const ICON_STROKE = 1.75;
 
 // ── ToolButton ────────────────────────────────────────────────────────
 
@@ -95,7 +111,7 @@ function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool
           aria-pressed={active}
           title={label}
           className={[
-            'inline-flex items-center justify-center w-8 h-8 rounded-lg',
+            'inline-flex items-center justify-center w-9 h-9 rounded-lg',
             'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1',
             bgClass,
@@ -120,33 +136,31 @@ function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool
   );
 }
 
-// ── ManualAdjustPopover ───────────────────────────────────────────────
+// ── ManualAdjustDialog (Яркость/Контраст — п.24 из меню «⋯») ──────────
 
-function ManualAdjustPopover() {
-  const { currentPage, pageAdjustments, setPageAdjustment, clearPageAdjustment } = usePdfEditorStore();
+function ManualAdjustDialog() {
+  const currentPage = usePdfEditorStore((s) => s.currentPage);
+  const setPageAdjustment = usePdfEditorStore((s) => s.setPageAdjustment);
+  const clearPageAdjustment = usePdfEditorStore((s) => s.clearPageAdjustment);
   const [brightness, setBrightness] = useState(0);
   const [contrast, setContrast] = useState(0);
   const [open, setOpen] = useState(false);
 
-  const handleOpenChange = useCallback((nextOpen: boolean) => {
-    if (nextOpen) {
-      // Sync from store when opening
+  useLang();
+
+  useEffect(() => {
+    const onOpen = () => {
       const adj = usePdfEditorStore.getState().pageAdjustments[usePdfEditorStore.getState().currentPage];
       setBrightness(adj?.brightness ?? 0);
       setContrast(adj?.contrast ?? 0);
-    }
-    setOpen(nextOpen);
+      setOpen(true);
+    };
+    window.addEventListener('pdf-manual-adjust', onOpen);
+    return () => window.removeEventListener('pdf-manual-adjust', onOpen);
   }, []);
 
   const handleApply = () => {
     setPageAdjustment(currentPage, { brightness, contrast });
-    setOpen(false);
-  };
-
-  const handleCancel = () => {
-    const adj = usePdfEditorStore.getState().pageAdjustments[usePdfEditorStore.getState().currentPage];
-    setBrightness(adj?.brightness ?? 0);
-    setContrast(adj?.contrast ?? 0);
     setOpen(false);
   };
 
@@ -159,74 +173,66 @@ function ManualAdjustPopover() {
   const filterStr = `brightness(${(100 + brightness) / 100}) contrast(${(100 + contrast) / 100})`;
 
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          title="Яркость / Контраст"
-          aria-label="Яркость / Контраст"
-          className={[
-            'inline-flex items-center justify-center w-8 h-8 rounded-lg',
-            'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
-            GROUP_COLORS.adjust.bg,
-            GROUP_COLORS.adjust.hoverBg,
-            GROUP_COLORS.adjust.text,
-            'transition-all duration-150',
-            'hover:scale-[1.02] hover:shadow-[0_2px_4px_rgba(0,0,0,0.08)]',
-          ].join(' ')}
-        >
-          <SunMedium className="w-3.5 h-3.5" />
-          <SlidersHorizontal className="w-2.5 h-2.5 ml-[-2px]" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="w-64 p-4 space-y-4" side="bottom">
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <Label className="text-xs text-slate-600">Яркость</Label>
-            <span className="text-xs text-slate-400">{brightness > 0 ? '+' : ''}{brightness}</span>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-w-sm" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{t('Яркость / Контраст')} — {t('Стр.')} {currentPage}</DialogTitle>
+          <DialogDescription className="sr-only">{t('Предпросмотр')}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-slate-600">{t('Яркость')}</Label>
+              <span className="text-xs text-slate-400">{brightness > 0 ? '+' : ''}{brightness}</span>
+            </div>
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={1}
+              value={brightness}
+              onChange={(e) => setBrightness(Number(e.target.value))}
+              className="w-full accent-sky-500"
+              aria-label={t('Яркость')}
+            />
           </div>
-          <Slider
-            min={-100}
-            max={100}
-            step={1}
-            value={[brightness]}
-            onValueChange={([v]) => setBrightness(v)}
-          />
-        </div>
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <Label className="text-xs text-slate-600">Контраст</Label>
-            <span className="text-xs text-slate-400">{contrast > 0 ? '+' : ''}{contrast}</span>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-slate-600">{t('Контраст')}</Label>
+              <span className="text-xs text-slate-400">{contrast > 0 ? '+' : ''}{contrast}</span>
+            </div>
+            <input
+              type="range"
+              min={-100}
+              max={100}
+              step={1}
+              value={contrast}
+              onChange={(e) => setContrast(Number(e.target.value))}
+              className="w-full accent-sky-500"
+              aria-label={t('Контраст')}
+            />
           </div>
-          <Slider
-            min={-100}
-            max={100}
-            step={1}
-            value={[contrast]}
-            onValueChange={([v]) => setContrast(v)}
-          />
+          <div className="space-y-1">
+            <Label className="text-xs text-slate-500">{t('Предпросмотр')}</Label>
+            <div
+              className="h-8 rounded-md border border-slate-200 bg-gradient-to-r from-white via-slate-100 to-slate-300"
+              style={{ filter: filterStr }}
+            />
+          </div>
         </div>
-        {/* Preview bar */}
-        <div className="space-y-1">
-          <Label className="text-xs text-slate-500">Предпросмотр</Label>
-          <div
-            className="h-8 rounded-md border border-slate-200 bg-gradient-to-r from-white via-slate-100 to-slate-300"
-            style={{ filter: filterStr }}
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" onClick={handleApply} className="flex-1 h-7 text-xs bg-sky-500 hover:bg-sky-600">
-            Применить
+        <DialogFooter className="gap-2">
+          <Button variant="ghost" onClick={handleReset} className="text-xs text-slate-400">
+            {t('Сброс')}
           </Button>
-          <Button size="sm" variant="outline" onClick={handleCancel} className="flex-1 h-7 text-xs">
-            Отмена
+          <Button variant="outline" onClick={() => setOpen(false)} className="text-xs">
+            {t('Отмена')}
           </Button>
-          <Button size="sm" variant="ghost" onClick={handleReset} className="h-7 text-xs text-slate-400">
-            Сброс
+          <Button onClick={handleApply} className="text-xs bg-sky-500 hover:bg-sky-600">
+            {t('Применить')}
           </Button>
-        </div>
-      </PopoverContent>
-    </Popover>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -235,13 +241,12 @@ function ManualAdjustPopover() {
 type SearchStatus = "idle" | "searching" | "ocr" | "noresults" | "results";
 
 function SearchBar() {
-  const {
-    pdfJsDoc, totalPages, currentPage, setCurrentPage,
-    searchQuery, setSearchQuery,
-    flatSearchItems, setFlatSearchItems,
-    searchCurrentMatchIndex, setSearchCurrentMatchIndex,
-    searchMatches, setSearchMatches,
-  } = usePdfEditorStore();
+  useLang();
+  const pdfJsDoc = usePdfEditorStore((s) => s.pdfJsDoc);
+  const totalPages = usePdfEditorStore((s) => s.totalPages);
+  const setCurrentPage = usePdfEditorStore((s) => s.setCurrentPage);
+  const flatSearchItems = usePdfEditorStore((s) => s.flatSearchItems);
+  const searchCurrentMatchIndex = usePdfEditorStore((s) => s.searchCurrentMatchIndex);
   const { toast } = useToast();
 
   const [open, setOpen] = useState(false);
@@ -267,22 +272,28 @@ function SearchBar() {
         setOpen(true);
       }
     };
+    const onOpenEvent = () => setOpen(true);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('pdf-open-search', onOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pdf-open-search', onOpenEvent);
+    };
   }, []);
 
   const handleSearch = useCallback(async () => {
+    const st = usePdfEditorStore.getState();
     const q = localQuery.trim();
     if (!pdfJsDoc || !q) {
-      setFlatSearchItems([]);
-      setSearchMatches([]);
-      setSearchCurrentMatchIndex(-1);
+      st.setFlatSearchItems([]);
+      st.setSearchMatches([]);
+      st.setSearchCurrentMatchIndex(-1);
       setStatus('idle');
       return;
     }
 
     setStatus('searching');
-    setSearchQuery(q);
+    st.setSearchQuery(q);
 
     const query = q.toLowerCase();
     const allFlat: FlatSearchItem[] = [];
@@ -324,8 +335,8 @@ function SearchBar() {
     // ── Этап 2: OCR для страниц-сканов (без текстового слоя) ────────
     // Результаты кэшируются в store (по docVersion) — повторный поиск мгновенен
     if (pagesWithoutText.length > 0) {
-      const st = usePdfEditorStore.getState();
-      const cached = st.ocrDocVersion === st.docVersion ? st.ocrResults : {};
+      const st2 = usePdfEditorStore.getState();
+      const cached = st2.ocrDocVersion === st2.docVersion ? st2.ocrResults : {};
       const need = pagesWithoutText.filter((p) => !(p in cached));
 
       if (need.length > 0) {
@@ -350,8 +361,8 @@ function SearchBar() {
         setStatus('searching');
         if (recognized > 0) {
           toast({
-            title: `OCR: распознано страниц — ${recognized}`,
-            description: 'Текст скана теперь доступен для поиска',
+            title: t('OCR: распознано страниц — {0}', [String(recognized)]),
+            description: t('Текст скана теперь доступен для поиска'),
           });
         }
       }
@@ -442,58 +453,58 @@ function SearchBar() {
       }
     }
 
-    setFlatSearchItems(allFlat);
-    setSearchMatches(allMatches);
+    usePdfEditorStore.getState().setFlatSearchItems(allFlat);
+    usePdfEditorStore.getState().setSearchMatches(allMatches);
 
     if (allFlat.length > 0) {
-      setSearchCurrentMatchIndex(0);
+      usePdfEditorStore.getState().setSearchCurrentMatchIndex(0);
       setCurrentPage(allFlat[0].pageIndex);
       setStatus('results');
     } else {
-      setSearchCurrentMatchIndex(-1);
+      usePdfEditorStore.getState().setSearchCurrentMatchIndex(-1);
       setStatus('noresults');
       const docHasText = itemsByPage.size > 0;
       if (pagesWithoutText.length === totalPages && !docHasText) {
         // Документ — скан, но OCR не дал текста
         toast({
           variant: 'destructive',
-          title: 'Нет совпадений',
-          description:
-            'Документ — скан без текстового слоя, и OCR не распознал текст. Попробуйте улучшить качество скана.',
+          title: t('Нет совпадений'),
+          description: t('Документ — скан без текстового слоя, и OCR не распознал текст. Попробуйте улучшить качество скана.'),
         });
       }
     }
-  }, [pdfJsDoc, localQuery, totalPages, setFlatSearchItems, setSearchMatches, setSearchCurrentMatchIndex, setSearchQuery, setCurrentPage, toast]);
+  }, [pdfJsDoc, localQuery, totalPages, setCurrentPage, toast]);
 
   const goToNext = useCallback(() => {
     if (flatSearchItems.length === 0) return;
     const next = (searchCurrentMatchIndex + 1) % flatSearchItems.length;
-    setSearchCurrentMatchIndex(next);
+    usePdfEditorStore.getState().setSearchCurrentMatchIndex(next);
     setCurrentPage(flatSearchItems[next].pageIndex);
-  }, [flatSearchItems, searchCurrentMatchIndex, setSearchCurrentMatchIndex, setCurrentPage]);
+  }, [flatSearchItems, searchCurrentMatchIndex, setCurrentPage]);
 
   const goToPrev = useCallback(() => {
     if (flatSearchItems.length === 0) return;
     const prev = (searchCurrentMatchIndex - 1 + flatSearchItems.length) % flatSearchItems.length;
-    setSearchCurrentMatchIndex(prev);
+    usePdfEditorStore.getState().setSearchCurrentMatchIndex(prev);
     setCurrentPage(flatSearchItems[prev].pageIndex);
-  }, [flatSearchItems, searchCurrentMatchIndex, setSearchCurrentMatchIndex, setCurrentPage]);
+  }, [flatSearchItems, searchCurrentMatchIndex, setCurrentPage]);
 
   const handleClose = () => {
+    const st = usePdfEditorStore.getState();
     setOpen(false);
     setLocalQuery('');
-    setFlatSearchItems([]);
-    setSearchMatches([]);
-    setSearchCurrentMatchIndex(-1);
-    setSearchQuery('');
+    st.setFlatSearchItems([]);
+    st.setSearchMatches([]);
+    st.setSearchCurrentMatchIndex(-1);
+    st.setSearchQuery('');
     setStatus('idle');
   };
 
   if (!open) {
     return (
       <ToolButton
-        icon={<Search className="w-3.5 h-3.5" />}
-        label="Поиск по документу (Ctrl+F)"
+        icon={<Search className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+        label={t('Поиск по документу (Ctrl+F)')}
         colorGroup="adjust"
         onClick={() => setOpen(true)}
       />
@@ -501,7 +512,7 @@ function SearchBar() {
   }
 
   return (
-    <div className="flex items-center gap-1 bg-slate-50 rounded-lg px-2 py-1 ring-1 ring-black/[0.04]">
+    <div className="flex items-center gap-1 bg-slate-50 rounded-lg px-2 py-1.5 ring-1 ring-black/[0.04]">
       <Input
         ref={inputRef}
         value={localQuery}
@@ -510,14 +521,16 @@ function SearchBar() {
           if (e.key === 'Enter') handleSearch();
           if (e.key === 'Escape') handleClose();
         }}
-        placeholder="Поиск..."
+        placeholder={t('Поиск...')}
+        aria-label={t('Поиск по документу (Ctrl+F)')}
         className="h-6 w-36 text-xs border-0 bg-transparent shadow-none focus-visible:ring-0 p-0"
       />
       <button
         type="button"
         onClick={handleSearch}
         className="p-0.5 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-700 transition-colors"
-        title="Искать (Enter)"
+        title={t('Искать (Enter)')}
+        aria-label={t('Искать (Enter)')}
       >
         <Search className="w-3 h-3" />
       </button>
@@ -526,7 +539,8 @@ function SearchBar() {
         onClick={goToPrev}
         disabled={flatSearchItems.length === 0}
         className="p-0.5 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-700 transition-colors disabled:opacity-30"
-        title="Предыдущее совпадение"
+        title={t('Предыдущее совпадение')}
+        aria-label={t('Предыдущее совпадение')}
       >
         <ChevronUp className="w-3 h-3" />
       </button>
@@ -535,7 +549,8 @@ function SearchBar() {
         onClick={goToNext}
         disabled={flatSearchItems.length === 0}
         className="p-0.5 rounded hover:bg-slate-200 text-slate-500 hover:text-slate-700 transition-colors disabled:opacity-30"
-        title="Следующее совпадение"
+        title={t('Следующее совпадение')}
+        aria-label={t('Следующее совпадение')}
       >
         <ChevronDown className="w-3 h-3" />
       </button>
@@ -545,7 +560,7 @@ function SearchBar() {
         </span>
       )}
       {status === 'searching' && (
-        <span className="text-[10px] text-slate-400 whitespace-nowrap">Поиск...</span>
+        <span className="text-[10px] text-slate-400 whitespace-nowrap">{t('Идёт поиск...')}</span>
       )}
       {status === 'ocr' && (
         <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-sky-600 whitespace-nowrap">
@@ -556,14 +571,15 @@ function SearchBar() {
       {status === 'noresults' && (
         <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-500 whitespace-nowrap">
           <SearchX className="w-3 h-3" />
-          Нет совпадений
+          {t('Нет совпадений')}
         </span>
       )}
       <button
         type="button"
         onClick={handleClose}
         className="p-0.5 rounded hover:bg-slate-200 text-slate-400 hover:text-slate-600 transition-colors"
-        title="Закрыть (Esc)"
+        title="Esc"
+        aria-label="Esc"
       >
         <X className="w-3 h-3" />
       </button>
@@ -574,11 +590,12 @@ function SearchBar() {
 // ── SignatureTemplatesPopover ─────────────────────────────────────────
 
 function SignatureTemplatesPopover() {
-  const {
-    signatureTemplates, saveSignatureTemplate, removeSignatureTemplate,
-    clipboardFragment, selectedFragment, setClipboardFragment,
-    drawingStrokes, currentPage,
-  } = usePdfEditorStore();
+  useLang();
+  const signatureTemplates = usePdfEditorStore((s) => s.signatureTemplates);
+  const clipboardFragment = usePdfEditorStore((s) => s.clipboardFragment);
+  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
+  const drawingStrokes = usePdfEditorStore((s) => s.drawingStrokes);
+  const currentPage = usePdfEditorStore((s) => s.currentPage);
   const { toast } = useToast();
 
   const [open, setOpen] = useState(false);
@@ -587,13 +604,20 @@ function SignatureTemplatesPopover() {
   const [drawnPreview, setDrawnPreview] = useState<FragmentData | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
+  // Открытие из палитры команд / меню
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener('pdf-signatures-panel', onOpen);
+    return () => window.removeEventListener('pdf-signatures-panel', onOpen);
+  }, []);
+
   // Нарисованные пером штрихи на текущей странице — из них тоже можно собрать подпись
   const drawnStrokes = drawingStrokes.filter(
     (s) => s.source === 'primary' && s.pageIndex === currentPage && s.points.length >= 2
   );
 
   /** Собрать фрагмент подписи из нарисованных пером штрихов (bbox + рендер в PNG) */
-  const buildDrawnFragment = (): FragmentData | null => {
+  const buildDrawnFragment = async (): Promise<FragmentData | null> => {
     if (drawnStrokes.length === 0) return null;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const s of drawnStrokes) {
@@ -624,8 +648,14 @@ function SignatureTemplatesPopover() {
       s.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
       ctx.stroke();
     }
+    // П.14: Blob + objectURL вместо base64
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png')
+    );
+    const { registerBlobUrl } = await import('@/lib/fragment-store');
+    const url = registerBlobUrl(blob);
     return {
-      imageData: canvas.toDataURL('image/png'),
+      imageData: url,
       x: minX - pad,
       y: minY - pad,
       width: w,
@@ -640,24 +670,26 @@ function SignatureTemplatesPopover() {
   // Что сохраняем: буфер → выделенный фрагмент → нарисованная пером подпись
   const fragmentToSave: FragmentData | null = clipboardFragment || selectedFragment || drawnPreview;
 
-  const openSaveDialog = () => {
-    if (!clipboardFragment && selectedFragment) {
+  const openSaveDialog = async () => {
+    const st = usePdfEditorStore.getState();
+    if (!st.clipboardFragment && st.selectedFragment) {
       // Фрагмент выделен, но не скопирован — копируем автоматически
-      setClipboardFragment({ ...selectedFragment });
+      st.setClipboardFragment({ ...st.selectedFragment });
     }
-    if (!clipboardFragment && !selectedFragment) {
+    const cur = usePdfEditorStore.getState();
+    if (!cur.clipboardFragment && !cur.selectedFragment) {
       // Попробуем собрать подпись из нарисованных пером штрихов
-      const drawn = buildDrawnFragment();
+      const drawn = await buildDrawnFragment();
       if (!drawn) {
         toast({
-          title: 'Нечего сохранять',
-          description: 'Выделите фрагмент (S) и скопируйте (Ctrl+C) или нарисуйте подпись пером (P), затем нажмите «Сохранить».',
+          title: t('Нечего сохранять'),
+          description: t('Выделите фрагмент (S) и скопируйте (Ctrl+C), или нарисуйте подпись пером (P), затем нажмите «Сохранить».'),
         });
         return;
       }
       setDrawnPreview(drawn);
     }
-    setTemplateName(`Подпись ${signatureTemplates.length + 1}`);
+    setTemplateName(`${t('Подпись')} ${signatureTemplates.length + 1}`);
     setSaveDialogOpen(true);
   };
 
@@ -666,28 +698,39 @@ function SignatureTemplatesPopover() {
     if (!name) return;
     const frag = clipboardFragment || selectedFragment || drawnPreview;
     if (!frag) {
-      toast({ title: 'Нечего сохранять', description: 'Сначала выделите фрагмент или нарисуйте подпись пером.' });
+      toast({ title: t('Нечего сохранять'), description: t('Сначала выделите фрагмент или нарисуйте подпись пером.') });
       setSaveDialogOpen(false);
       return;
     }
-    saveSignatureTemplate({
+    usePdfEditorStore.getState().saveSignatureTemplate({
       id: `sig-${Date.now()}`,
       name,
       fragment: { ...frag },
       createdAt: Date.now(),
     });
-    toast({ title: 'Подпись сохранена', description: `«${name}» добавлена в шаблоны подписей.` });
+    toast({ title: t('Подпись сохранена'), description: `«${name}» — ${t('добавлена в шаблоны подписей.')}` });
     setSaveDialogOpen(false);
     setDrawnPreview(null);
   };
 
   const handlePasteTemplate = (template: SignatureTemplate) => {
-    usePdfEditorStore.getState().setClipboardFragment({ ...template.fragment });
-    usePdfEditorStore.getState().setActiveTool('paste');
+    const st = usePdfEditorStore.getState();
+    st.setClipboardFragment({ ...template.fragment });
+    st.setActiveTool('paste');
   };
 
-  const handleExport = () => {
-    const data = JSON.stringify(signatureTemplates, null, 2);
+  const handleExport = async () => {
+    // П.14: objectURL → dataURL для JSON-файла
+    const { blobToDataUrl, getRegisteredBlob } = await import('@/lib/fragment-store');
+    const out: Array<{ fragment: FragmentData; id: string; name: string; createdAt: number }> = [];
+    for (const tpl of signatureTemplates) {
+      const blob = getRegisteredBlob(tpl.fragment.imageData);
+      const dataUrl = blob
+        ? await blobToDataUrl(blob)
+        : tpl.fragment.imageData;
+      out.push({ ...tpl, fragment: { ...tpl.fragment, imageData: dataUrl } });
+    }
+    const data = JSON.stringify(out, null, 2);
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -701,42 +744,42 @@ function SignatureTemplatesPopover() {
     importInputRef.current?.click();
   };
 
-  const onImportChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onImportChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.target?.result as string);
-        if (!Array.isArray(parsed)) {
-          alert('Неверный формат файла: ожидается массив');
-          return;
-        }
-        let count = 0;
-        for (const item of parsed) {
-          if (
-            item &&
-            typeof item.id === 'string' &&
-            typeof item.name === 'string' &&
-            item.fragment &&
-            typeof item.fragment.imageData === 'string' &&
-            typeof item.createdAt === 'number'
-          ) {
-            saveSignatureTemplate(item as SignatureTemplate);
-            count++;
-          }
-        }
-        if (count === 0) {
-          alert('Не найдено валидных шаблонов подписей в файле');
-        } else {
-          alert(`Импортировано шаблонов: ${count}`);
-        }
-      } catch {
-        alert('Ошибка чтения файла: неверный формат JSON');
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!Array.isArray(parsed)) {
+        toast({ variant: 'destructive', title: t('Неверный формат файла: ожидается массив') });
+        return;
       }
-    };
-    reader.readAsText(file);
+      const { dataUrlToBlob, registerBlobUrl } = await import('@/lib/fragment-store');
+      let count = 0;
+      for (const item of parsed) {
+        if (
+          item &&
+          typeof item.id === 'string' &&
+          typeof item.name === 'string' &&
+          item.fragment &&
+          typeof item.fragment.imageData === 'string' &&
+          typeof item.createdAt === 'number'
+        ) {
+          const dataUrl = item.fragment.imageData;
+          const converted = dataUrl.startsWith('data:')
+            ? { ...item.fragment, imageData: registerBlobUrl(dataUrlToBlob(dataUrl)) }
+            : item;
+          usePdfEditorStore.getState().saveSignatureTemplate(converted as SignatureTemplate);
+          count++;
+        }
+      }
+      if (count === 0) {
+        toast({ variant: 'destructive', title: t('Не найдено валидных шаблонов подписей в файле') });
+      } else {
+        toast({ title: t('Импортировано шаблонов: {0}', [String(count)]) });
+      }
+    } catch {
+      toast({ variant: 'destructive', title: t('Ошибка чтения файла: неверный формат JSON') });
+    }
     // Reset input so same file can be re-imported
     e.target.value = '';
   };
@@ -746,17 +789,17 @@ function SignatureTemplatesPopover() {
       <PopoverTrigger asChild>
         <button
           type="button"
-          title="Шаблоны подписей"
-          aria-label="Шаблоны подписей"
-          className="inline-flex items-center justify-center w-8 h-8 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-violet-50/80 hover:bg-violet-100 text-violet-600 transition-all duration-150 hover:scale-[1.02]"
+          title={t('Шаблоны подписей')}
+          aria-label={t('Шаблоны подписей')}
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-violet-50/80 hover:bg-violet-100 text-violet-600 transition-all duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
         >
-          <Signature className="w-3.5 h-3.5" />
+          <Signature className="w-5 h-5" strokeWidth={ICON_STROKE} />
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-72 p-0" side="bottom">
         <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-medium text-slate-700">Шаблоны подписей</span>
+            <span className="text-sm font-medium text-slate-700">{t('Шаблоны подписей')}</span>
             <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">
               {signatureTemplates.length}
             </Badge>
@@ -771,48 +814,50 @@ function SignatureTemplatesPopover() {
                 : 'text-slate-500 hover:bg-slate-100',
             ].join(' ')}
           >
-            Сохранить
+            {t('Сохранить')}
           </button>
         </div>
         <div className="max-h-64 overflow-y-auto">
           {signatureTemplates.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-slate-400">
-              Нет сохранённых шаблонов.<br />
-              Выделите фрагмент, скопируйте (Ctrl+C)
-              или нарисуйте подпись пером — и нажмите «Сохранить».
+              {t('Нет сохранённых шаблонов.')}<br />
+              {t('Выделите фрагмент, скопируйте (Ctrl+C)')}<br />
+              {t('или нарисуйте подпись пером — и нажмите «Сохранить».')}
             </div>
           ) : (
-            signatureTemplates.map((t) => (
+            signatureTemplates.map((tpl) => (
               <div
-                key={t.id}
+                key={tpl.id}
                 className="flex items-center gap-2 px-3 py-2 hover:bg-slate-50 border-b border-slate-50 last:border-0"
               >
-                {t.fragment.imageData && (
+                {tpl.fragment.imageData && (
                   <img
-                    src={t.fragment.imageData}
-                    alt={t.name}
+                    src={tpl.fragment.imageData}
+                    alt={tpl.name}
                     className="w-10 h-6 object-contain rounded border border-slate-200 bg-white"
                   />
                 )}
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-slate-700 truncate">{t.name}</div>
+                  <div className="text-xs font-medium text-slate-700 truncate">{tpl.name}</div>
                   <div className="text-[10px] text-slate-400">
-                    {new Date(t.createdAt).toLocaleDateString('ru-RU')}
+                    {new Date(tpl.createdAt).toLocaleDateString('ru-RU')}
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => handlePasteTemplate(t)}
+                  onClick={() => handlePasteTemplate(tpl)}
                   className="p-1 rounded hover:bg-sky-50 text-sky-500 hover:text-sky-700 transition-colors"
-                  title="Вставить"
+                  title={t('Вставить')}
+                  aria-label={`${t('Вставить')}: ${tpl.name}`}
                 >
                   <ClipboardPaste className="w-3 h-3" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => removeSignatureTemplate(t.id)}
+                  onClick={() => usePdfEditorStore.getState().removeSignatureTemplate(tpl.id)}
                   className="p-1 rounded hover:bg-red-50 text-red-400 hover:text-red-600 transition-colors"
-                  title="Удалить"
+                  title={t('Удалить')}
+                  aria-label={`${t('Удалить')}: ${tpl.name}`}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -829,7 +874,7 @@ function SignatureTemplatesPopover() {
             className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-700 disabled:opacity-30 transition-colors"
           >
             <Download className="w-3 h-3" />
-            Экспорт
+            {t('Экспорт')}
           </button>
           <button
             type="button"
@@ -837,7 +882,7 @@ function SignatureTemplatesPopover() {
             className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-700 transition-colors"
           >
             <Upload className="w-3 h-3" />
-            Импорт
+            {t('Импорт')}
           </button>
           <input
             ref={importInputRef}
@@ -859,9 +904,9 @@ function SignatureTemplatesPopover() {
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Сохранить в шаблоны подписей</DialogTitle>
+            <DialogTitle>{t('Сохранить в шаблоны подписей')}</DialogTitle>
             <DialogDescription className="sr-only">
-              Введите название и подтвердите сохранение выделенного фрагмента в шаблоны подписей.
+              {t('Введите название и подтвердите сохранение выделенного фрагмента в шаблоны подписей.')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
@@ -869,14 +914,14 @@ function SignatureTemplatesPopover() {
               <div className="flex items-center justify-center rounded-lg border border-slate-200 bg-white p-3">
                 <img
                   src={fragmentToSave.imageData}
-                  alt="Предпросмотр подписи"
+                  alt={t('Предпросмотр')}
                   className="max-h-24 object-contain"
                 />
               </div>
             )}
             <div className="space-y-1.5">
               <Label htmlFor="signature-template-name" className="text-xs text-slate-500">
-                Название подписи
+                {t('Название подписи')}
               </Label>
               <Input
                 id="signature-template-name"
@@ -889,20 +934,20 @@ function SignatureTemplatesPopover() {
                     confirmSaveTemplate();
                   }
                 }}
-                placeholder="Например: Подпись директора"
+                placeholder={t('Например: Подпись директора')}
               />
             </div>
           </div>
           <DialogFooter className="gap-2">
             <Button variant="outline" onClick={() => setSaveDialogOpen(false)}>
-              Отмена
+              {t('Отмена')}
             </Button>
             <Button
               onClick={confirmSaveTemplate}
               disabled={!templateName.trim()}
               className="bg-emerald-600 hover:bg-emerald-700 text-white"
             >
-              Сохранить
+              {t('Сохранить')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -914,11 +959,20 @@ function SignatureTemplatesPopover() {
 // ── HistoryPanel («Слои») ──────────────────────────────────────────────
 
 function HistoryPanel() {
-  const {
-    historyStack, historyIndex, canUndo, canRedo, pdfFile,
-    undo, redo, jumpToHistory, clearHistory,
-  } = usePdfEditorStore();
+  useLang();
+  const historyStack = usePdfEditorStore((s) => s.historyStack);
+  const historyIndex = usePdfEditorStore((s) => s.historyIndex);
+  const canUndo = usePdfEditorStore((s) => s.canUndo);
+  const canRedo = usePdfEditorStore((s) => s.canRedo);
+  const pdfFile = usePdfEditorStore((s) => s.pdfFile);
   const [popOpen, setPopOpen] = useState(false);
+
+  // Открытие из палитры команд
+  useEffect(() => {
+    const onOpen = () => setPopOpen(true);
+    window.addEventListener('pdf-history-panel', onOpen);
+    return () => window.removeEventListener('pdf-history-panel', onOpen);
+  }, []);
 
   const handleSaveLayers = () => {
     // Закрываем панель и открываем диалог «Сохранить как»:
@@ -927,16 +981,18 @@ function HistoryPanel() {
     window.dispatchEvent(new CustomEvent('pdf-save'));
   };
 
+  const st = usePdfEditorStore.getState;
+
   return (
     <Popover open={popOpen} onOpenChange={setPopOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          title="Слои изменений (история)"
-          aria-label="Слои изменений (история)"
-          className="relative inline-flex items-center justify-center w-8 h-8 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-emerald-50/80 hover:bg-emerald-100 text-emerald-600 transition-all duration-150 hover:scale-[1.02]"
+          title={t('Слои изменений (история)')}
+          aria-label={t('Слои изменений (история)')}
+          className="relative inline-flex items-center justify-center w-9 h-9 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-emerald-50/80 hover:bg-emerald-100 text-emerald-600 transition-all duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
         >
-          <History className="w-3.5 h-3.5" />
+          <History className="w-5 h-5" strokeWidth={ICON_STROKE} />
           {historyStack.length > 0 && (
             <span className="absolute -top-1 -right-1 h-3.5 min-w-3.5 px-0.5 rounded-full bg-emerald-500 text-white text-[8px] font-bold flex items-center justify-center">
               {historyStack.length}
@@ -948,7 +1004,7 @@ function HistoryPanel() {
         <div className="flex items-center justify-between px-3 py-2 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="text-sm font-medium text-slate-700">Слои изменений</span>
+            <span className="text-sm font-medium text-slate-700">{t('Слои изменений')}</span>
           </div>
           <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-4">
             {historyIndex} / {historyStack.length}
@@ -960,27 +1016,28 @@ function HistoryPanel() {
             size="sm"
             variant="outline"
             className="h-7 text-xs flex-1 gap-1"
-            onClick={undo}
+            onClick={() => st().undo()}
             disabled={!canUndo}
           >
-            <Undo2 className="w-3 h-3" /> Отменить
+            <Undo2 className="w-3 h-3" /> {t('Отменить')}
           </Button>
           <Button
             size="sm"
             variant="outline"
             className="h-7 text-xs flex-1 gap-1"
-            onClick={redo}
+            onClick={() => st().redo()}
             disabled={!canRedo}
           >
-            <Redo2 className="w-3 h-3" /> Вернуть
+            <Redo2 className="w-3 h-3" /> {t('Вернуть')}
           </Button>
           <Button
             size="sm"
             variant="ghost"
             className="h-7 text-xs text-slate-400 hover:text-rose-600"
-            onClick={clearHistory}
+            onClick={() => st().clearHistory()}
             disabled={historyStack.length === 0}
-            title="Очистить историю"
+            title={t('Очистить историю')}
+            aria-label={t('Очистить историю')}
           >
             <Trash2 className="w-3 h-3" />
           </Button>
@@ -995,28 +1052,28 @@ function HistoryPanel() {
             disabled={!pdfFile}
           >
             <Save className="w-3.5 h-3.5" />
-            Сохранить итоговый PDF (вшить слои)
+            {t('Сохранить итоговый PDF (вшить слои)')}
           </Button>
         </div>
 
         <div className="max-h-96 overflow-y-auto">
           {historyStack.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-slate-400">
-              Пока нет слоёв изменений.<br />
-              Каждое действие (текст, рисунок, поворот, вставка)
-              сохраняется здесь как отдельный слой.
+              {t('Пока нет слоёв изменений.')}<br />
+              {t('Каждое действие (текст, рисунок, поворот, вставка)')}<br />
+              {t('сохраняется здесь как отдельный слой.')}
             </div>
           ) : (
             <>
               <button
                 type="button"
-                onClick={() => jumpToHistory(0)}
+                onClick={() => st().jumpToHistory(0)}
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-left border-b border-slate-50 transition-colors ${
                   historyIndex === 0 ? 'bg-emerald-50/80' : 'hover:bg-slate-50'
                 }`}
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
-                <span className="text-xs text-slate-500">Исходный документ</span>
+                <span className="text-xs text-slate-500">{t('Исходный документ')}</span>
               </button>
               {historyStack.map((entry, i) => {
                 const isCurrent = i === historyIndex - 1;
@@ -1025,7 +1082,7 @@ function HistoryPanel() {
                   <button
                     key={entry.id}
                     type="button"
-                    onClick={() => jumpToHistory(i + 1)}
+                    onClick={() => st().jumpToHistory(i + 1)}
                     className={`w-full flex items-center gap-2 px-3 py-1.5 text-left border-b border-slate-50 last:border-0 transition-colors ${
                       isCurrent ? 'bg-emerald-50/80' : 'hover:bg-slate-50'
                     } ${isUndone ? 'opacity-45' : ''}`}
@@ -1042,7 +1099,7 @@ function HistoryPanel() {
                       {new Date(entry.time).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                     </span>
                     {isCurrent && (
-                      <span className="text-[9px] font-semibold text-emerald-600 shrink-0">СЕЙЧАС</span>
+                      <span className="text-[9px] font-semibold text-emerald-600 shrink-0">{t('СЕЙЧАС')}</span>
                     )}
                   </button>
                 );
@@ -1053,7 +1110,7 @@ function HistoryPanel() {
 
         <div className="px-3 py-2 border-t border-slate-100">
           <p className="text-[10px] text-slate-400 leading-relaxed">
-            Клик по слою — вернуться к этому состоянию. «Сохранить» вшивает все слои в PDF.
+            {t('Клик по слою — вернуться к этому состоянию. «Сохранить» вшивает все слои в PDF.')}
           </p>
         </div>
       </PopoverContent>
@@ -1064,54 +1121,72 @@ function HistoryPanel() {
 // ── PenEraserSettings (настройки пера и ластика) ─────────────────────
 
 function PenEraserSettings() {
-  const { penWidth, eraserSize, setPenWidth, setEraserSize, currentTextColor, setTextColor } = usePdfEditorStore();
+  useLang();
+  const penWidth = usePdfEditorStore((s) => s.penWidth);
+  const eraserSize = usePdfEditorStore((s) => s.eraserSize);
+  const currentTextColor = usePdfEditorStore((s) => s.currentTextColor);
+  const [open, setOpen] = useState(false);
+
+  // Открытие из палитры команд
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener('pdf-pen-settings', onOpen);
+    return () => window.removeEventListener('pdf-pen-settings', onOpen);
+  }, []);
+
+  const st = usePdfEditorStore.getState;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
-          title="Настройки пера и ластика"
-          aria-label="Настройки пера и ластика"
-          className="inline-flex items-center justify-center w-8 h-8 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-teal-50/80 hover:bg-teal-100 text-teal-600 transition-all duration-150 hover:scale-[1.02]"
+          title={t('Настройки пера и ластика')}
+          aria-label={t('Настройки пера и ластика')}
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-teal-50/80 hover:bg-teal-100 text-teal-600 transition-all duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <SlidersHorizontal className="w-5 h-5" strokeWidth={ICON_STROKE} />
         </button>
       </PopoverTrigger>
       <PopoverContent className="w-60 p-3 space-y-4" side="bottom">
         <div>
           <div className="flex items-center justify-between mb-2">
             <Label className="text-xs text-slate-500 flex items-center gap-1.5">
-              <Pen className="w-3 h-3" /> Толщина пера
+              <Pen className="w-3 h-3" /> {t('Толщина пера')}
             </Label>
             <span className="text-[10px] font-mono text-slate-400">{penWidth.toFixed(1)}</span>
           </div>
-          <Slider
-            value={[penWidth]}
+          <input
+            type="range"
+            value={penWidth}
             min={0.5}
             max={20}
             step={0.5}
-            onValueChange={(v) => setPenWidth(v[0])}
+            onChange={(e) => st().setPenWidth(Number(e.target.value))}
+            className="w-full accent-teal-500"
+            aria-label={t('Толщина пера')}
           />
           <div className="mt-2 flex items-center gap-2">
-            <Label className="text-[10px] text-slate-400">Цвет пера</Label>
+            <Label className="text-[10px] text-slate-400">{t('Цвет пера')}</Label>
             <input
               type="color"
               value={currentTextColor}
-              onChange={(e) => setTextColor(e.target.value)}
+              onChange={(e) => st().setTextColor(e.target.value)}
               className="w-7 h-7 rounded cursor-pointer border border-slate-200"
+              aria-label={t('Цвет пера')}
             />
             <div className="flex-1 flex items-center justify-end gap-1">
               {[1, 2, 4, 8].map((w) => (
                 <button
                   key={w}
                   type="button"
-                  onClick={() => setPenWidth(w)}
+                  onClick={() => st().setPenWidth(w)}
                   className={[
                     'h-7 w-7 rounded-md flex items-center justify-center transition-colors',
                     penWidth === w ? 'bg-teal-100 ring-1 ring-teal-300' : 'hover:bg-slate-100',
                   ].join(' ')}
                   title={`${w} pt`}
+                  aria-label={`${w} pt`}
                 >
                   <span
                     className="rounded-full bg-slate-700"
@@ -1126,29 +1201,32 @@ function PenEraserSettings() {
         <div>
           <div className="flex items-center justify-between mb-2">
             <Label className="text-xs text-slate-500 flex items-center gap-1.5">
-              <Eraser className="w-3 h-3" /> Размер ластика
+              <Eraser className="w-3 h-3" /> {t('Размер ластика')}
             </Label>
             <span className="text-[10px] font-mono text-slate-400">{eraserSize}</span>
           </div>
-          <Slider
-            value={[eraserSize]}
+          <input
+            type="range"
+            value={eraserSize}
             min={2}
             max={60}
             step={1}
-            onValueChange={(v) => setEraserSize(v[0])}
+            onChange={(e) => st().setEraserSize(Number(e.target.value))}
+            className="w-full accent-teal-500"
+            aria-label={t('Размер ластика')}
           />
           <div className="mt-2 flex items-center justify-end gap-1">
-            {[6, 12, 25, 40].map((s) => (
+            {[6, 12, 25, 40].map((sz) => (
               <button
-                key={s}
+                key={sz}
                 type="button"
-                onClick={() => setEraserSize(s)}
+                onClick={() => st().setEraserSize(sz)}
                 className={[
                   'h-7 px-2 rounded-md text-[10px] font-medium transition-colors',
-                  eraserSize === s ? 'bg-teal-100 text-teal-700 ring-1 ring-teal-300' : 'text-slate-500 hover:bg-slate-100',
+                  eraserSize === sz ? 'bg-teal-100 text-teal-700 ring-1 ring-teal-300' : 'text-slate-500 hover:bg-slate-100',
                 ].join(' ')}
               >
-                {s}
+                {sz}
               </button>
             ))}
           </div>
@@ -1158,65 +1236,146 @@ function PenEraserSettings() {
   );
 }
 
+// ── MoreMenu («Ещё инструменты», п.24) ────────────────────────────────
+
+function MoreMenu({ editLocked }: { editLocked: boolean }) {
+  useLang();
+  const [open, setOpen] = useState(false);
+  const zoomLevel = usePdfEditorStore((s) => s.zoomLevel);
+  const setActiveTool = usePdfEditorStore((s) => s.setActiveTool);
+  const activeTool = usePdfEditorStore((s) => s.activeTool);
+  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
+  const pdfFile = usePdfEditorStore((s) => s.pdfFile);
+  const dispatch = (name: string, detail?: unknown) =>
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+
+  const item = (
+    label: string,
+    icon: React.ReactNode,
+    onClick: () => void,
+    opts?: { disabled?: boolean; active?: boolean }
+  ) => (
+    <button
+      key={label}
+      type="button"
+      disabled={opts?.disabled}
+      onClick={() => {
+        setOpen(false);
+        onClick();
+      }}
+      className={[
+        'w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-xs transition-colors text-left',
+        opts?.active
+          ? 'bg-violet-50 text-violet-700'
+          : 'hover:bg-slate-100 text-slate-700',
+        opts?.disabled ? 'opacity-40 cursor-not-allowed' : '',
+      ].join(' ')}
+      aria-label={label}
+    >
+      <span className="text-slate-400">{icon}</span>
+      <span className="flex-1 truncate">{label}</span>
+    </button>
+  );
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          title={t('Ещё инструменты')}
+          aria-label={t('Ещё инструменты')}
+          aria-expanded={open}
+          className="inline-flex items-center justify-center w-9 h-9 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-slate-50/80 hover:bg-slate-100 text-slate-600 transition-all duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
+        >
+          <MoreHorizontal className="w-5 h-5" strokeWidth={ICON_STROKE} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 p-2 max-h-[420px] overflow-y-auto" side="bottom" align="end">
+        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold px-2 py-1">
+          {t('Ещё инструменты')}
+        </p>
+        {item(t('Пипетка (I)'), <Pipette className="w-4 h-4" />, () => setActiveTool('eyedropper'), { disabled: editLocked || !pdfFile, active: activeTool === 'eyedropper' })}
+        {item(t('Осветление (кисть)'), <Sun className="w-4 h-4" />, () => setActiveTool('lighten'), { disabled: editLocked || !pdfFile, active: activeTool === 'lighten' })}
+        {item(t('Затемнение (кисть)'), <Moon className="w-4 h-4" />, () => setActiveTool('darken'), { disabled: editLocked || !pdfFile, active: activeTool === 'darken' })}
+        {item(t('Сглаживание (кисть)'), <Droplets className="w-4 h-4" />, () => setActiveTool('smooth'), { disabled: editLocked || !pdfFile, active: activeTool === 'smooth' })}
+        {item(t('Подчёркивание'), <Underline className="w-4 h-4" />, () => setActiveTool('underline'), { disabled: editLocked || !pdfFile, active: activeTool === 'underline' })}
+        {item(t('Зачёркивание'), <Strikethrough className="w-4 h-4" />, () => setActiveTool('strikethrough'), { disabled: editLocked || !pdfFile, active: activeTool === 'strikethrough' })}
+
+        <Separator className="my-1.5" />
+
+        {item('−1°', <RotateCcw className="w-4 h-4" />, () => dispatch('pdf-fine-rotate', { detail: { deg: -1 } }), { disabled: editLocked || !pdfFile })}
+        {item('+1°', <RotateCw className="w-4 h-4" />, () => dispatch('pdf-fine-rotate', { detail: { deg: 1 } }), { disabled: editLocked || !pdfFile })}
+
+        <Separator className="my-1.5" />
+
+        {item(t('Автокоррекция'), <Wand2 className="w-4 h-4" />, () => dispatch('pdf-autocorrect'), { disabled: !pdfFile })}
+        {item(t('Яркость / Контраст'), <SunMedium className="w-4 h-4" />, () => dispatch('pdf-manual-adjust'), { disabled: !pdfFile })}
+        {item(t('Обрезать до выделения'), <Crop className="w-4 h-4" />, () => dispatch('pdf-crop-to-selection'), { disabled: !selectedFragment })}
+        {item(t('Удалить пустых страниц'), <Scissors className="w-4 h-4" />, () => dispatch('pdf-auto-delete-blank'), { disabled: !pdfFile })}
+
+        <Separator className="my-1.5" />
+
+        {item(`${t('Сжать PDF (DPI)')} — 150`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 150 } }), { disabled: !pdfFile })}
+        {item(`${t('Сжать PDF (DPI)')} — 200`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 200 } }), { disabled: !pdfFile })}
+        {item(`${t('Сжать PDF (DPI)')} — 300`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 300 } }), { disabled: !pdfFile })}
+        {item(`${t('Экспорт страниц в изображения (ZIP)')} — PNG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'png' } }), { disabled: !pdfFile })}
+        {item(`${t('Экспорт страниц в изображения (ZIP)')} — JPG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'jpg' } }), { disabled: !pdfFile })}
+
+        <Separator className="my-1.5" />
+
+        {item(`${t('Команды (Ctrl+K)')} — ${t('Палитра команд')}`, <CommandIcon className="w-4 h-4" />, () => openCommandPalette())}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // ── Main Toolbar ──────────────────────────────────────────────────────
 
 export function Toolbar() {
+  useLang();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const appendInputRef = useRef<HTMLInputElement>(null);
-  const secondaryInputRef = useRef<HTMLInputElement>(null);
 
-  const {
-    pdfFile,
-    currentPage,
-    totalPages,
-    pageSelections,
-    pageRotations,
-    activeTool,
-    currentFont,
-    currentFontSize,
-    currentTextColor,
-    selectedFragment,
-    clipboardFragment,
-    zoomLevel,
-    isProcessing,
-    pageAdjustments,
-    canUndo,
-    canRedo,
-    setActiveTool,
-    setFont,
-    setFontSize,
-    setTextColor,
-    rotatePage,
-    undo,
-    redo,
-    copyFragment,
-    setZoomLevel,
-    selectAllPages,
-    clearPageSelections,
-    deletePages,
-    extractPages,
-    setClipboardFragment,
-  } = usePdfEditorStore();
+  // П.16: точечные селекторы — компонент перерисовывается только
+  // при изменении используемых срезов состояния
+  const pdfFile = usePdfEditorStore((s) => s.pdfFile);
+  const pageSelections = usePdfEditorStore((s) => s.pageSelections);
+  const activeTool = usePdfEditorStore((s) => s.activeTool);
+  const currentFont = usePdfEditorStore((s) => s.currentFont);
+  const currentFontSize = usePdfEditorStore((s) => s.currentFontSize);
+  const currentTextColor = usePdfEditorStore((s) => s.currentTextColor);
+  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
+  const zoomLevel = usePdfEditorStore((s) => s.zoomLevel);
+  const canUndo = usePdfEditorStore((s) => s.canUndo);
+  const canRedo = usePdfEditorStore((s) => s.canRedo);
+  const totalPages = usePdfEditorStore((s) => s.totalPages);
+  const uiMode = usePdfEditorStore((s) => s.uiMode);
 
-  // ── File open handler (PDF или изображения JPEG/PNG/WebP → PDF)
+  const editLocked = uiMode !== 'edit';
+  const allSelected = pageSelections.length === totalPages && totalPages > 0;
+
   const { toast } = useToast();
 
+  const dispatch = (name: string, detail?: unknown) =>
+    window.dispatchEvent(new CustomEvent(name, { detail }));
+
+  // ── File open handler (PDF или изображения JPEG/PNG/WebP → PDF)
   const openImagesAsPdf = (images: File[]) => {
     convertAndOpenImages(images)
       .then((res) => {
         toast({
           title: res.appended
-            ? 'Изображения добавлены в документ'
-            : 'Изображения преобразованы в PDF',
+            ? t('Изображения добавлены в документ')
+            : t('Изображения преобразованы в PDF'),
           description: res.appended
-            ? `Страницы с ${res.firstPage}-й · слой истории создан — отменить через Ctrl+Z`
-            : `Создан новый PDF: ${res.pageCount} ${res.pageCount === 1 ? 'страница' : 'стр.'} из изображений`,
+            ? t('Страницы с {0}-й · слой истории создан — отменить через Ctrl+Z', [String(res.firstPage)])
+            : `${t('Создан новый PDF:')} ${res.pageCount} ${res.pageCount === 1 ? t('страница') : t('стр.')}`,
         });
       })
       .catch((err) => {
         toast({
           variant: 'destructive',
-          title: 'Не удалось преобразовать изображения',
+          title: t('Не удалось преобразовать изображения'),
           description: String(err?.message || err),
         });
       });
@@ -1238,17 +1397,14 @@ export function Toolbar() {
     const st = usePdfEditorStore.getState();
     // Документ уже открыт → все выбранные PDF добавляются в конец (склейка)
     if (st.pdfFile) {
-      usePdfEditorStore
-        .getState()
-        .appendPdfFiles(pdfs)
-        .then((added) => {
-          if (added > 0) {
-            toast({
-              title: 'PDF добавлены в документ',
-              description: `Склеено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
-            });
-          }
-        });
+      st.appendPdfFiles(pdfs).then((added) => {
+        if (added > 0) {
+          toast({
+            title: t('PDF добавлены в документ'),
+            description: `${t('Склеено страниц:')} +${added} · ${t('сохранить всё вместе — Ctrl+S')}`,
+          });
+        }
+      });
       return;
     }
     // Документ не открыт → первый открываем, остальные приклеиваем
@@ -1261,8 +1417,8 @@ export function Toolbar() {
         const added = await usePdfEditorStore.getState().appendPdfFiles(rest);
         if (added > 0) {
           toast({
-            title: 'Документы объединены',
-            description: `Добавлено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
+            title: t('Документы объединены'),
+            description: `${t('Добавлено страниц:')} +${added} · ${t('сохранить всё вместе — Ctrl+S')}`,
           });
         }
       }
@@ -1271,23 +1427,28 @@ export function Toolbar() {
   };
 
   // ── «Добавить PDF» (склейка с текущим документом) — кнопка и событие из меню Electron
-  const handleAppendPdf = useCallback(
-    (e?: Event) => {
-      e?.preventDefault?.();
-      const st = usePdfEditorStore.getState();
-      if (!st.pdfFile) {
-        fileInputRef.current?.click();
-        return;
-      }
-      appendInputRef.current?.click();
-    },
-    []
-  );
+  const openAppendDialog = useCallback(() => {
+    const st = usePdfEditorStore.getState();
+    if (!st.pdfFile) {
+      fileInputRef.current?.click();
+      return;
+    }
+    appendInputRef.current?.click();
+  }, []);
 
   useEffect(() => {
-    window.addEventListener('pdf-append', handleAppendPdf);
-    return () => window.removeEventListener('pdf-append', handleAppendPdf);
-  }, [handleAppendPdf]);
+    const onAppend = (e?: Event) => {
+      e?.preventDefault?.();
+      openAppendDialog();
+    };
+    const onOpenDialog = () => fileInputRef.current?.click();
+    window.addEventListener('pdf-append', onAppend);
+    window.addEventListener('pdf-open-dialog', onOpenDialog);
+    return () => {
+      window.removeEventListener('pdf-append', onAppend);
+      window.removeEventListener('pdf-open-dialog', onOpenDialog);
+    };
+  }, [openAppendDialog]);
 
   const handleAppendChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).filter(
@@ -1301,375 +1462,247 @@ export function Toolbar() {
       .then((added) => {
         if (added > 0) {
           toast({
-            title: 'PDF добавлены в документ',
-            description: `Склеено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
+            title: t('PDF добавлены в документ'),
+            description: `${t('Склеено страниц:')} +${added} · ${t('сохранить всё вместе — Ctrl+S')}`,
           });
         }
       });
   };
 
-  // ── Secondary source open handler
-  const handleSecondaryOpen = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      const buffer = ev.target?.result as ArrayBuffer;
-      await usePdfEditorStore.getState().openSecondaryPdf(buffer, file.name);
+  // ── Тонкий поворот (±1°) — события из меню «⋯» и палитры
+  useEffect(() => {
+    const onFineRotate = (e: Event) => {
+      const deg = (e as CustomEvent).detail?.deg || 0;
+      const st = usePdfEditorStore.getState();
+      const currentRot = st.pageRotations[st.currentPage] || 0;
+      const newRot = ((currentRot + deg) % 360 + 360) % 360;
+      if (newRot % 90 !== 0) {
+        const confirmed = confirm(
+          '⚠️ Растровый поворот\n\n' +
+          'Поворот на ' + deg + '° (итого ' + newRot + '°) преобразует страницу в изображение при сохранении.\n' +
+          'Текст станет нередактируемым.\n\n' +
+          'Продолжить?'
+        );
+        if (!confirmed) return;
+      }
+      st.rotatePage(deg);
     };
-    reader.readAsArrayBuffer(file);
-    e.target.value = '';
-  };
-
-  // ── Fine rotation (±1°) with warning
-  const handleFineRotate = useCallback((deg: number) => {
-    const currentRot = pageRotations[currentPage] || 0;
-    const newRot = ((currentRot + deg) % 360 + 360) % 360;
-    if (newRot % 90 !== 0) {
-      const confirmed = confirm(
-        '⚠️ Растровый поворот\n\n' +
-        'Поворот на ' + deg + '° (итого ' + newRot + '°) преобразует страницу в изображение при сохранении.\n' +
-        'Текст станет нередактируемым.\n\n' +
-        'Продолжить?'
-      );
+    const onDeleteSelected = () => {
+      const st = usePdfEditorStore.getState();
+      if (st.pageSelections.length === 0) return;
+      const confirmed = confirm(`${t('Удаление страниц')} (${st.pageSelections.length})?`);
       if (!confirmed) return;
-    }
-    rotatePage(deg);
-  }, [currentPage, pageRotations, rotatePage]);
+      st.deletePages(st.pageSelections);
+    };
+    const onExtractSelected = () => {
+      const st = usePdfEditorStore.getState();
+      if (st.pageSelections.length === 0) return;
+      st.extractPages(st.pageSelections);
+    };
+    window.addEventListener('pdf-fine-rotate', onFineRotate);
+    window.addEventListener('pdf-delete-selected-pages', onDeleteSelected);
+    window.addEventListener('pdf-extract-selected-pages', onExtractSelected);
+    return () => {
+      window.removeEventListener('pdf-fine-rotate', onFineRotate);
+      window.removeEventListener('pdf-delete-selected-pages', onDeleteSelected);
+      window.removeEventListener('pdf-extract-selected-pages', onExtractSelected);
+    };
+  }, []);
 
-  // ── Save
-  const handleSave = () => {
-    window.dispatchEvent(new CustomEvent('pdf-save'));
-  };
-
-  // ── Compress with DPI
-  const handleCompress = (dpi: number) => {
-    window.dispatchEvent(new CustomEvent('pdf-compress', { detail: { dpi } }));
-  };
-
-  // ── Export as image
-  const handleExportImage = (format: 'png' | 'jpg') => {
-    window.dispatchEvent(new CustomEvent('pdf-export-image', { detail: { format } }));
-  };
-
-  // ── Export Word
-  const handleExportWord = () => {
-    window.dispatchEvent(new CustomEvent('pdf-export-word'));
-  };
-
-  // ── Export Excel
-  const handleExportExcel = () => {
-    window.dispatchEvent(new CustomEvent('pdf-export-excel'));
-  };
-
-  // ── Delete blank pages
-  const handleDeleteBlankPages = () => {
-    window.dispatchEvent(new CustomEvent('pdf-auto-delete-blank'));
-  };
-
-  // ── Crop to selection
-  const handleCropToSelection = () => {
-    window.dispatchEvent(new CustomEvent('pdf-crop-to-selection'));
-  };
-
-  // ── Auto-correct
-  const handleAutoCorrect = () => {
-    window.dispatchEvent(new CustomEvent('pdf-autocorrect'));
-  };
-
-  // ── Select all / clear
-  const allSelected = pageSelections.length === totalPages && totalPages > 0;
-  const handleSelectToggle = () => {
-    if (allSelected) {
-      clearPageSelections();
-    } else {
-      selectAllPages();
-    }
-  };
-
-  // ── Delete selected pages
-  const handleDeleteSelected = () => {
-    if (pageSelections.length === 0) return;
-    const confirmed = confirm(`Удалить ${pageSelections.length} выбранных страниц?`);
-    if (!confirmed) return;
-    deletePages(pageSelections);
-  };
-
-  // ── Extract selected pages
-  const handleExtractSelected = () => {
-    if (pageSelections.length === 0) return;
-    extractPages(pageSelections);
-  };
+  const st = usePdfEditorStore.getState;
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="border-b border-slate-200/80 bg-white/95 backdrop-blur-sm">
-        <div className="flex items-center gap-0.5 px-2 py-1.5 flex-wrap">
-
-          {/* ── 1. File ops ──────────────────────────────────────── */}
+      <div className="border-b border-slate-200/80 bg-slate-50/95 backdrop-blur-sm">
+        <div
+          className="pdf-toolbar-row flex items-center gap-0.5 px-2 py-1.5 flex-wrap"
+          onKeyDown={(e) => {
+            // П.37: навигация стрелками по кнопкам тулбара
+            if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+            const target = e.target as HTMLElement;
+            const container = target.closest('.pdf-toolbar-row') as HTMLElement | null;
+            if (!container) return;
+            const buttons = Array.from(
+              container.querySelectorAll<HTMLElement>('button:not([disabled]), [role="button"]:not([disabled])')
+            ).filter((b) => b.offsetParent !== null);
+            const idx = buttons.indexOf(target);
+            if (idx === -1) return;
+            e.preventDefault();
+            const next = e.key === 'ArrowRight'
+              ? buttons[(idx + 1) % buttons.length]
+              : buttons[(idx - 1 + buttons.length) % buttons.length];
+            next?.focus();
+          }}
+        >
+          {/* ── Группа 1: Файл и история (п.23) ─────────────────── */}
           <ToolButton
-            icon={<FolderOpen className="w-3.5 h-3.5" />}
-            label="Открыть PDF или изображение (JPEG / PNG → PDF). Несколько PDF — откроются вместе"
+            icon={<FolderOpen className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Открыть PDF или изображение (JPEG / PNG → PDF). Несколько PDF — откроются вместе')}
             colorGroup="file"
             onClick={() => fileInputRef.current?.click()}
           />
           <ToolButton
-            icon={<FilePlus2 className="w-3.5 h-3.5" />}
-            label="Добавить PDF — приклеить в конец текущего документа (Ctrl+Shift+O)"
+            icon={<FilePlus2 className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Добавить PDF — приклеить в конец текущего документа (Ctrl+Shift+O)')}
             colorGroup="file"
-            onClick={() => handleAppendPdf()}
+            onClick={openAppendDialog}
           />
           <ToolButton
-            icon={<Undo2 className="w-3.5 h-3.5" />}
-            label="Отменить — последний слой (Ctrl+Z)"
+            icon={<Undo2 className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Отменить — последний слой (Ctrl+Z)')}
             colorGroup="file"
-            onClick={undo}
+            onClick={() => st().undo()}
             disabled={!canUndo}
           />
           <ToolButton
-            icon={<Redo2 className="w-3.5 h-3.5" />}
-            label="Вернуть отменённое (Ctrl+Y)"
+            icon={<Redo2 className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Вернуть отменённое (Ctrl+Y)')}
             colorGroup="file"
-            onClick={redo}
+            onClick={() => st().redo()}
             disabled={!canRedo}
           />
           <HistoryPanel />
           <ToolButton
-            icon={<Save className="w-3.5 h-3.5" />}
-            label="Сохранить — вшить все слои в PDF (Ctrl+S)"
+            icon={<Save className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Сохранить — вшить все слои в PDF (Ctrl+S)')}
             colorGroup="file"
-            onClick={handleSave}
+            onClick={() => dispatch('pdf-save')}
             disabled={!pdfFile}
           />
           <ToolButton
-            icon={<FileX2 className="w-3.5 h-3.5" />}
-            label="Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)"
+            icon={<FileX2 className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)')}
             colorGroup="file"
             variant="destructive"
-            onClick={() => window.dispatchEvent(new CustomEvent('pdf-close-document'))}
+            onClick={() => dispatch('pdf-close-document')}
             disabled={!pdfFile}
           />
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                disabled={!pdfFile}
-                title="Сжать PDF (DPI)"
-                aria-label="Сжать PDF (DPI)"
-                className={[
-                  'inline-flex items-center justify-center w-8 h-8 rounded-lg',
-                  'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
-                  GROUP_COLORS.file.bg,
-                  GROUP_COLORS.file.hoverBg,
-                  GROUP_COLORS.file.text,
-                  'transition-all duration-150',
-                  'hover:scale-[1.02] hover:shadow-[0_2px_4px_rgba(0,0,0,0.08)]',
-                  'disabled:opacity-30 disabled:cursor-not-allowed',
-                ].join(' ')}
-              >
-                <ImageDown className="w-3.5 h-3.5" />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-44 p-2" side="bottom">
-              <div className="space-y-1">
-                <Label className="text-xs text-slate-500 px-1">DPI сжатия</Label>
-                {[150, 200, 300].map((dpi) => (
-                  <button
-                    key={dpi}
-                    type="button"
-                    onClick={() => handleCompress(dpi)}
-                    className={[
-                      'w-full text-left px-3 py-1.5 rounded-md text-xs',
-                      'hover:bg-emerald-50 hover:text-emerald-700 transition-colors',
-                    ].join(' ')}
-                  >
-                    {dpi} DPI {dpi === 150 ? '(низкое)' : dpi === 200 ? '(среднее)' : '(высокое)'}
-                  </button>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
+          <Separator orientation="vertical" className="h-7 mx-1" />
 
-          {/* ── 3. Rotation ──────────────────────────────────────── */}
+          {/* ── Группа 2: Поворот ────────────────────────────────── */}
           <ToolButton
-            icon={<RotateCcw className="w-3.5 h-3.5" />}
+            icon={<RotateCcw className="w-5 h-5" strokeWidth={ICON_STROKE} />}
             label="−90°"
             colorGroup="rotate"
-            onClick={() => rotatePage(-90)}
+            onClick={() => st().rotatePage(-90)}
             disabled={!pdfFile}
           />
           <ToolButton
-            icon={<RotateCw className="w-3.5 h-3.5" />}
+            icon={<RotateCw className="w-5 h-5" strokeWidth={ICON_STROKE} />}
             label="+90°"
             colorGroup="rotate"
-            onClick={() => rotatePage(90)}
-            disabled={!pdfFile}
-          />
-          <ToolButton
-            icon={<RotateCcw className="w-3.5 h-3.5" />}
-            label="−1° выровнять скан"
-            colorGroup="rotate"
-            onClick={() => handleFineRotate(-1)}
-            disabled={!pdfFile}
-          />
-          <ToolButton
-            icon={<RotateCw className="w-3.5 h-3.5" />}
-            label="+1° выровнять скан"
-            colorGroup="rotate"
-            onClick={() => handleFineRotate(1)}
+            onClick={() => st().rotatePage(90)}
             disabled={!pdfFile}
           />
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
+          <Separator orientation="vertical" className="h-7 mx-1" />
 
-          {/* ── 5. Tools ─────────────────────────────────────────── */}
+          {/* ── Группа 3: Инструменты ────────────────────────────── */}
           <ToolButton
-            icon={<Type className="w-3.5 h-3.5" />}
-            label="Текст (T)"
+            icon={<Type className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Текст (T)')}
             colorGroup="tool"
             active={activeTool === 'text'}
-            onClick={() => setActiveTool('text')}
+            onClick={() => setActiveToolSafe('text')}
+            disabled={editLocked || !pdfFile}
           />
           <ToolButton
-            icon={<Pipette className="w-3.5 h-3.5" />}
-            label="Пипетка (I)"
-            colorGroup="tool"
-            active={activeTool === 'eyedropper'}
-            onClick={() => setActiveTool('eyedropper')}
-          />
-          <ToolButton
-            icon={<BoxSelect className="w-3.5 h-3.5" />}
-            label="Выделить фрагмент (S)"
+            icon={<BoxSelect className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Выделить фрагмент (S)')}
             colorGroup="tool"
             active={activeTool === 'crop'}
-            onClick={() => setActiveTool('crop')}
+            onClick={() => setActiveToolSafe('crop')}
+            disabled={editLocked || !pdfFile}
           />
           <ToolButton
-            icon={<Eraser className="w-3.5 h-3.5" />}
-            label="Ластик (E)"
-            colorGroup="tool"
-            active={activeTool === 'eraser'}
-            onClick={() => setActiveTool('eraser')}
-          />
-          <ToolButton
-            icon={<Pen className="w-3.5 h-3.5" />}
-            label="Перо (P)"
+            icon={<Pen className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Перо (P)')}
             colorGroup="tool"
             active={activeTool === 'pen'}
-            onClick={() => setActiveTool('pen')}
+            onClick={() => setActiveToolSafe('pen')}
+            disabled={editLocked || !pdfFile}
           />
           {/* Настройки пера и ластика — рядом с пером и ластиком */}
           <PenEraserSettings />
-          {/* Кисти в стиле Photoshop: используют толщину пера из настроек */}
           <ToolButton
-            icon={<Sun className="w-3.5 h-3.5" />}
-            label="Осветление (кисть)"
+            icon={<Eraser className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Ластик (E)')}
             colorGroup="tool"
-            active={activeTool === 'lighten'}
-            onClick={() => setActiveTool('lighten')}
-            disabled={!pdfFile}
+            active={activeTool === 'eraser'}
+            onClick={() => setActiveToolSafe('eraser')}
+            disabled={editLocked || !pdfFile}
           />
           <ToolButton
-            icon={<Moon className="w-3.5 h-3.5" />}
-            label="Затемнение (кисть)"
-            colorGroup="tool"
-            active={activeTool === 'darken'}
-            onClick={() => setActiveTool('darken')}
-            disabled={!pdfFile}
-          />
-          <ToolButton
-            icon={<Droplets className="w-3.5 h-3.5" />}
-            label="Сглаживание (кисть)"
-            colorGroup="tool"
-            active={activeTool === 'smooth'}
-            onClick={() => setActiveTool('smooth')}
-            disabled={!pdfFile}
-          />
-          <ToolButton
-            icon={<Highlighter className="w-3.5 h-3.5" />}
-            label="Выделение (H)"
-            colorGroup="tool"
-            active={activeTool === 'highlight'}
-            onClick={() => setActiveTool('highlight')}
-          />
-          <ToolButton
-            icon={<Underline className="w-3.5 h-3.5" />}
-            label="Подчёркивание"
-            colorGroup="tool"
-            active={activeTool === 'underline'}
-            onClick={() => setActiveTool('underline')}
-          />
-          <ToolButton
-            icon={<StickyNote className="w-3.5 h-3.5" />}
-            label="Заметка (N)"
-            colorGroup="tool"
-            active={activeTool === 'sticky'}
-            onClick={() => setActiveTool('sticky')}
-          />
-          <ToolButton
-            icon={<ClipboardPaste className="w-3.5 h-3.5" />}
-            label="Вставить (V)"
+            icon={<ClipboardPaste className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Вставить (V)')}
             colorGroup="tool"
             active={activeTool === 'paste'}
-            onClick={() => setActiveTool('paste')}
+            onClick={() => setActiveToolSafe('paste')}
+            disabled={editLocked}
           />
           <ToolButton
-            icon={<Copy className="w-3.5 h-3.5" />}
-            label="Копировать (Ctrl+C)"
+            icon={<Copy className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Копировать (Ctrl+C)')}
             colorGroup="tool"
-            onClick={copyFragment}
+            onClick={() => st().copyFragment()}
             disabled={!selectedFragment}
           />
-
-          <Separator orientation="vertical" className="h-6 mx-1" />
-
-          {/* ── 7. Page management ────────────────────────────────── */}
           <ToolButton
-            icon={allSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-            label={allSelected ? 'Снять выделение' : 'Выделить все'}
+            icon={<Highlighter className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Выделение (H)')}
+            colorGroup="tool"
+            active={activeTool === 'highlight'}
+            onClick={() => setActiveToolSafe('highlight')}
+            disabled={editLocked || !pdfFile}
+          />
+          <ToolButton
+            icon={<StickyNote className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Заметка (N)')}
+            colorGroup="tool"
+            active={activeTool === 'sticky'}
+            onClick={() => setActiveToolSafe('sticky')}
+            disabled={editLocked || !pdfFile}
+          />
+          <SignatureTemplatesPopover />
+
+          <Separator orientation="vertical" className="h-7 mx-1" />
+
+          {/* ── Группа 4: Страницы ────────────────────────────────── */}
+          <ToolButton
+            icon={allSelected ? <CheckSquare className="w-5 h-5" strokeWidth={ICON_STROKE} /> : <Square className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={allSelected ? t('Снять выделение') : t('Выделить все')}
             colorGroup="page"
             active={allSelected}
-            onClick={handleSelectToggle}
-          />
-          <ToolButton
-            icon={<Trash2 className="w-3.5 h-3.5" />}
-            label="Удалить страницы"
-            colorGroup="page"
-            variant="destructive"
-            onClick={handleDeleteSelected}
-            disabled={pageSelections.length === 0}
-          />
-          <ToolButton
-            icon={<FileOutput className="w-3.5 h-3.5" />}
-            label="Извлечь страницы"
-            colorGroup="page"
-            onClick={handleExtractSelected}
-            disabled={pageSelections.length === 0}
-          />
-          <ToolButton
-            icon={<Crop className="w-3.5 h-3.5" />}
-            label="Обрезать до выделения"
-            colorGroup="page"
-            onClick={handleCropToSelection}
-            disabled={!selectedFragment}
-          />
-          <ToolButton
-            icon={<FileX2 className="w-3.5 h-3.5" />}
-            label="Удалить пустых страниц"
-            colorGroup="page"
-            onClick={handleDeleteBlankPages}
+            onClick={() => {
+              if (allSelected) st().clearPageSelections();
+              else st().selectAllPages();
+            }}
             disabled={!pdfFile}
           />
+          <ToolButton
+            icon={<Trash2 className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Удалить страницы')}
+            colorGroup="page"
+            variant="destructive"
+            onClick={() => dispatch('pdf-delete-selected-pages')}
+            disabled={pageSelections.length === 0}
+          />
+          <ToolButton
+            icon={<FileOutput className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Извлечь страницы')}
+            colorGroup="page"
+            onClick={() => dispatch('pdf-extract-selected-pages')}
+            disabled={pageSelections.length === 0}
+          />
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
+          <Separator orientation="vertical" className="h-7 mx-1" />
 
-          {/* ── 9. Text settings ─────────────────────────────────── */}
-          <Select value={currentFont} onValueChange={setFont}>
+          {/* ── Группа 5: Текст и шрифты ─────────────────────────── */}
+          <Select value={currentFont} onValueChange={(f) => st().setFont(f)}>
             <SelectTrigger
               title={currentFont}
-              className="h-7 w-[150px] text-xs border-slate-200 bg-slate-50/50 rounded-lg"
+              className="h-8 w-[150px] text-xs border-slate-200 bg-slate-50/50 rounded-lg"
             >
               <SelectValue />
             </SelectTrigger>
@@ -1686,8 +1719,9 @@ export function Toolbar() {
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="inline-flex items-center justify-center w-7 h-7 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all hover:scale-[1.02]"
-                title="Цвет текста"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
+                title={t('Цвет текста')}
+                aria-label={t('Цвет текста')}
               >
                 <div
                   className="w-4 h-4 rounded border border-slate-200"
@@ -1696,18 +1730,20 @@ export function Toolbar() {
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-48 p-3" side="bottom">
-              <Label className="text-xs text-slate-500 mb-2 block">Цвет текста</Label>
+              <Label className="text-xs text-slate-500 mb-2 block">{t('Цвет текста')}</Label>
               <div className="flex items-center gap-2">
                 <input
                   type="color"
                   value={currentTextColor}
-                  onChange={(e) => setTextColor(e.target.value)}
+                  onChange={(e) => st().setTextColor(e.target.value)}
                   className="w-8 h-8 rounded cursor-pointer border-0"
+                  aria-label={t('Цвет текста')}
                 />
                 <Input
                   value={currentTextColor}
-                  onChange={(e) => setTextColor(e.target.value)}
+                  onChange={(e) => st().setTextColor(e.target.value)}
                   className="h-7 text-xs font-mono"
+                  aria-label={t('Цвет текста')}
                 />
               </div>
             </PopoverContent>
@@ -1717,20 +1753,20 @@ export function Toolbar() {
             <PopoverTrigger asChild>
               <button
                 type="button"
-                title="Размер шрифта"
-                aria-label="Размер шрифта"
+                title={t('Размер шрифта')}
+                aria-label={t('Размер шрифта')}
                 className={[
-                  'inline-flex items-center justify-center h-7 px-2 rounded-lg',
+                  'inline-flex items-center justify-center h-8 px-2 rounded-lg',
                   'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
                   'bg-slate-50/50 hover:bg-slate-100 text-slate-600',
-                  'transition-all hover:scale-[1.02] text-xs',
+                  'transition-all hover:scale-[1.02] text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1',
                 ].join(' ')}
               >
                 {currentFontSize}pt
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-48 p-3" side="bottom">
-              <Label className="text-xs text-slate-500 mb-2 block">Размер шрифта</Label>
+              <Label className="text-xs text-slate-500 mb-2 block">{t('Размер шрифта')}</Label>
               <Input
                 type="number"
                 min={6}
@@ -1738,152 +1774,89 @@ export function Toolbar() {
                 value={currentFontSize}
                 onChange={(e) => {
                   const v = parseInt(e.target.value);
-                  if (!isNaN(v) && v >= 6 && v <= 72) setFontSize(v);
+                  if (!isNaN(v) && v >= 6 && v <= 72) st().setFontSize(v);
                 }}
                 className="h-7 text-xs"
+                aria-label={t('Размер шрифта')}
               />
               <div className="flex gap-1 mt-2">
-                {[10, 12, 14, 16, 18, 20, 24, 28, 32].map((s) => (
+                {[10, 12, 14, 16, 18, 20, 24, 28, 32].map((sz) => (
                   <button
-                    key={s}
+                    key={sz}
                     type="button"
-                    onClick={() => setFontSize(s)}
+                    onClick={() => st().setFontSize(sz)}
                     className={[
                       'flex-1 py-1 text-[10px] rounded transition-colors',
-                      currentFontSize === s
+                      currentFontSize === sz
                         ? 'bg-slate-700 text-white'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200',
                     ].join(' ')}
+                    aria-label={`${t('Размер шрифта')} ${sz}`}
                   >
-                    {s}
+                    {sz}
                   </button>
                 ))}
               </div>
             </PopoverContent>
           </Popover>
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
+          <Separator orientation="vertical" className="h-7 mx-1" />
 
-          {/* ── 11. Adjustments ──────────────────────────────────── */}
+          {/* ── Группа 6: Масштаб ─────────────────────────────────── */}
           <ToolButton
-            icon={<SunMedium className="w-3.5 h-3.5" />}
-            label="Автокоррекция"
-            colorGroup="adjust"
-            onClick={handleAutoCorrect}
-            disabled={!pdfFile}
-          />
-          <ManualAdjustPopover />
-
-          <Separator orientation="vertical" className="h-6 mx-1" />
-
-          {/* ── 13. Zoom ─────────────────────────────────────────── */}
-          <ToolButton
-            icon={<ZoomOut className="w-3.5 h-3.5" />}
-            label="Уменьшить"
+            icon={<ZoomOut className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Уменьшить')}
             colorGroup="zoom"
-            onClick={() => setZoomLevel(zoomLevel - 0.15)}
+            onClick={() => st().setZoomLevel(zoomLevel - 0.15)}
           />
           <span className="text-xs text-slate-500 w-10 text-center font-medium tabular-nums">
             {Math.round(zoomLevel * 100)}%
           </span>
           <ToolButton
-            icon={<ZoomIn className="w-3.5 h-3.5" />}
-            label="Увеличить"
+            icon={<ZoomIn className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Увеличить')}
             colorGroup="zoom"
-            onClick={() => setZoomLevel(zoomLevel + 0.15)}
+            onClick={() => st().setZoomLevel(zoomLevel + 0.15)}
           />
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
+          <Separator orientation="vertical" className="h-7 mx-1" />
 
-          {/* ── 15. Search ───────────────────────────────────────── */}
+          {/* ── Группа 7: Поиск и экспорт ─────────────────────────── */}
           <SearchBar />
 
-          <Separator orientation="vertical" className="h-6 mx-1" />
-
-          {/* ── 17. Signatures ───────────────────────────────────── */}
-          <SignatureTemplatesPopover />
-
-          <Separator orientation="vertical" className="h-6 mx-1" />
-
-          {/* ── 19. Export ───────────────────────────────────────── */}
           <ToolButton
-            icon={<Printer className="w-3.5 h-3.5" />}
-            label="Печать — предпросмотр всех страниц (или выбранных)"
+            icon={<Printer className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Печать — предпросмотр всех страниц (или выбранных)')}
             colorGroup="export"
-            onClick={() => window.dispatchEvent(new CustomEvent('pdf-print'))}
-            disabled={!pdfFile}
-          />
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                disabled={!pdfFile}
-                title="Экспорт страниц в изображения (ZIP)"
-                aria-label="Экспорт страниц в изображения (ZIP)"
-                className={[
-                  'inline-flex items-center justify-center w-8 h-8 rounded-lg',
-                  'ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
-                  GROUP_COLORS.export.bg,
-                  GROUP_COLORS.export.hoverBg,
-                  GROUP_COLORS.export.text,
-                  'transition-all duration-150',
-                  'hover:scale-[1.02] hover:shadow-[0_2px_4px_rgba(0,0,0,0.08)]',
-                  'disabled:opacity-30 disabled:cursor-not-allowed',
-                ].join(' ')}
-              >
-                <FileImage className="w-3.5 h-3.5" />
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-44 p-2" side="bottom">
-              <div className="space-y-1">
-                <Label className="text-xs text-slate-500 px-1">Формат</Label>
-                <button
-                  type="button"
-                  onClick={() => handleExportImage('png')}
-                  className="w-full text-left px-3 py-1.5 rounded-md text-xs hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
-                >
-                  PNG
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleExportImage('jpg')}
-                  className="w-full text-left px-3 py-1.5 rounded-md text-xs hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
-                >
-                  JPG
-                </button>
-              </div>
-            </PopoverContent>
-          </Popover>
-          <ToolButton
-            icon={<FileDown className="w-3.5 h-3.5" />}
-            label="Экспорт текста в Word (.docx)"
-            colorGroup="export"
-            onClick={handleExportWord}
+            onClick={() => dispatch('pdf-print')}
             disabled={!pdfFile}
           />
           <ToolButton
-            icon={<FileSpreadsheet className="w-3.5 h-3.5" />}
-            label="Экспорт текста в Excel (.xlsx)"
+            icon={<FileDown className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Экспорт текста в Word (.docx)')}
             colorGroup="export"
-            onClick={handleExportExcel}
+            onClick={() => dispatch('pdf-export-word')}
+            disabled={!pdfFile}
+          />
+          <ToolButton
+            icon={<FileSpreadsheet className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Экспорт текста в Excel (.xlsx)')}
+            colorGroup="export"
+            onClick={() => dispatch('pdf-export-excel')}
             disabled={!pdfFile}
           />
 
-          {/* ── 20. Spacer ────────────────────────────────────────── */}
+          {/* ── Spacer ─────────────────────────────────────────────── */}
           <div className="flex-1" />
 
-          {/* ── 21. Source PDF button ──────────────────────────────── */}
-          {pdfFile && (
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs border-emerald-300 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 gap-1.5 rounded-lg"
-              onClick={() => secondaryInputRef.current?.click()}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Второй документ
-            </Button>
-          )}
+          {/* ── «Ещё инструменты» (п.24) + Палитра команд ─────────── */}
+          <MoreMenu editLocked={editLocked} />
+          <ToolButton
+            icon={<CommandIcon className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+            label={t('Команды (Ctrl+K)')}
+            colorGroup="zoom"
+            onClick={openCommandPalette}
+          />
 
           {/* ── Hidden file inputs ────────────────────────────────── */}
           <input
@@ -1902,15 +1875,15 @@ export function Toolbar() {
             className="hidden"
             onChange={handleAppendChange}
           />
-          <input
-            ref={secondaryInputRef}
-            type="file"
-            accept=".pdf,application/pdf"
-            className="hidden"
-            onChange={handleSecondaryOpen}
-          />
         </div>
       </div>
     </TooltipProvider>
   );
+}
+
+/** Инструменты активируются только в режиме редактирования (п.29) */
+function setActiveToolSafe(tool: Parameters<ReturnType<typeof usePdfEditorStore.getState>['setActiveTool']>[0]) {
+  const st = usePdfEditorStore.getState();
+  if (st.uiMode !== 'edit') return;
+  st.setActiveTool(tool);
 }

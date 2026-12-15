@@ -21,8 +21,10 @@ import {
 } from "@/lib/pdf-store";
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
 import { pageCacheKey, getCachedBitmap, setCachedBitmap } from "@/lib/pdf-cache";
+import { wrapAnnotationLines } from "@/lib/text-metrics";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2 } from "lucide-react";
+import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move } from "lucide-react";
+import { t, useLang } from "@/lib/i18n";
 
 interface CanvasViewerProps {
   source: "primary" | "secondary";
@@ -88,6 +90,50 @@ function getScratchCanvas(ref: HTMLCanvasElement | null, w: number, h: number): 
 /** Сбросить кэш блюра (например, при смене документа/страницы) */
 export function resetSmoothBrushCache(): void {
   smoothBlurCache = null;
+}
+
+// ── П.28: чистая маскировка — ластик красит цветом фона страницы ──────
+// Вместо белых «заплаток» (на тёмных/серых сканах они бросаются в глаза)
+// цвет берётся с краёв штриха — реальный фон страницы под ластиком.
+const eraserBgCache = new Map<string, string>();
+
+function sampleBackgroundColor(
+  pageCanvas: HTMLCanvasElement | null,
+  cacheKey: string,
+  points: Array<{ x: number; y: number }>,
+  radiusPx: number,
+  scale: number,
+): string {
+  const cached = eraserBgCache.get(cacheKey);
+  if (cached) return cached;
+  const fallback = "rgba(255, 255, 255, 1.0)";
+  if (!pageCanvas || points.length === 0) return fallback;
+  const ctx = pageCanvas.getContext("2d");
+  if (!ctx) return fallback;
+  try {
+    let r = 0, g = 0, b = 0, n = 0;
+    const step = Math.max(1, Math.floor(points.length / 10));
+    const off = Math.max(2, radiusPx * 1.35);
+    for (let i = 0; i < points.length; i += step) {
+      const cx = points[i].x * scale;
+      const cy = points[i].y * scale;
+      const offsets: Array<[number, number]> = [[off, 0], [-off, 0], [0, off], [0, -off]];
+      for (const [ox, oy] of offsets) {
+        const x = Math.round(cx + ox);
+        const y = Math.round(cy + oy);
+        if (x < 0 || y < 0 || x >= pageCanvas.width || y >= pageCanvas.height) continue;
+        const d = ctx.getImageData(x, y, 1, 1).data;
+        r += d[0]; g += d[1]; b += d[2]; n++;
+      }
+    }
+    if (n === 0) return fallback;
+    const color = `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
+    if (eraserBgCache.size > 500) eraserBgCache.clear();
+    eraserBgCache.set(cacheKey, color);
+    return color;
+  } catch {
+    return fallback;
+  }
 }
 
 function drawSmoothStrokeLive(
@@ -167,7 +213,61 @@ function drawSmoothStrokeLive(
 }
 
 export function CanvasViewer({ source }: CanvasViewerProps) {
-  const store = usePdfEditorStore();
+  useLang();
+  // П.16: точечные селекторы вместо подписки на весь store.
+  // Действия zustand стабильны — их селекторы не вызывают перерисовку.
+  const store = {
+    pdfJsDoc: usePdfEditorStore((s) => s.pdfJsDoc),
+    secondaryPdfJsDoc: usePdfEditorStore((s) => s.secondaryPdfJsDoc),
+    currentPage: usePdfEditorStore((s) => (source === "primary" ? s.currentPage : s.secondaryCurrentPage)),
+    zoomLevel: usePdfEditorStore((s) => s.zoomLevel),
+    activeTool: usePdfEditorStore((s) => s.activeTool),
+    pageRotations: usePdfEditorStore((s) => s.pageRotations),
+    pageAdjustments: usePdfEditorStore((s) => s.pageAdjustments),
+    docVersion: usePdfEditorStore((s) => s.docVersion),
+    uiMode: usePdfEditorStore((s) => s.uiMode),
+    placedFragments: usePdfEditorStore((s) => s.placedFragments),
+    stickyNotes: usePdfEditorStore((s) => s.stickyNotes),
+    drawingStrokes: usePdfEditorStore((s) => s.drawingStrokes),
+    eraserStrokes: usePdfEditorStore((s) => s.eraserStrokes),
+    markAnnotations: usePdfEditorStore((s) => s.markAnnotations),
+    textAnnotations: usePdfEditorStore((s) => s.textAnnotations),
+    flatSearchItems: usePdfEditorStore((s) => s.flatSearchItems),
+    searchCurrentMatchIndex: usePdfEditorStore((s) => s.searchCurrentMatchIndex),
+    penWidth: usePdfEditorStore((s) => s.penWidth),
+    eraserSize: usePdfEditorStore((s) => s.eraserSize),
+    currentTextColor: usePdfEditorStore((s) => s.currentTextColor),
+    currentFont: usePdfEditorStore((s) => s.currentFont),
+    currentFontSize: usePdfEditorStore((s) => s.currentFontSize),
+    clipboardFragment: usePdfEditorStore((s) => s.clipboardFragment),
+    selectedFragment: usePdfEditorStore((s) => s.selectedFragment),
+    fileName: usePdfEditorStore((s) => s.fileName),
+    secondaryFileName: usePdfEditorStore((s) => s.secondaryFileName),
+    // Действия zustand стабильны — перерисовки не вызывают
+    pushHistory: usePdfEditorStore((s) => s.pushHistory),
+    addPlacedFragment: usePdfEditorStore((s) => s.addPlacedFragment),
+    updatePlacedFragment: usePdfEditorStore((s) => s.updatePlacedFragment),
+    removePlacedFragment: usePdfEditorStore((s) => s.removePlacedFragment),
+    bringFragmentToFront: usePdfEditorStore((s) => s.bringFragmentToFront),
+    addEraserStroke: usePdfEditorStore((s) => s.addEraserStroke),
+    addDrawingStroke: usePdfEditorStore((s) => s.addDrawingStroke),
+    removeDrawingStroke: usePdfEditorStore((s) => s.removeDrawingStroke),
+    addStickyNote: usePdfEditorStore((s) => s.addStickyNote),
+    updateStickyNote: usePdfEditorStore((s) => s.updateStickyNote),
+    removeStickyNote: usePdfEditorStore((s) => s.removeStickyNote),
+    addMarkAnnotation: usePdfEditorStore((s) => s.addMarkAnnotation),
+    removeMarkAnnotation: usePdfEditorStore((s) => s.removeMarkAnnotation),
+    addTextAnnotation: usePdfEditorStore((s) => s.addTextAnnotation),
+    updateTextAnnotation: usePdfEditorStore((s) => s.updateTextAnnotation),
+    setActiveTool: usePdfEditorStore((s) => s.setActiveTool),
+    setPickedColor: usePdfEditorStore((s) => s.setPickedColor),
+    setSelectedFragment: usePdfEditorStore((s) => s.setSelectedFragment),
+    setClipboardFragment: usePdfEditorStore((s) => s.setClipboardFragment),
+    copyFragment: usePdfEditorStore((s) => s.copyFragment),
+    setZoomLevel: usePdfEditorStore((s) => s.setZoomLevel),
+    undo: usePdfEditorStore((s) => s.undo),
+    redo: usePdfEditorStore((s) => s.redo),
+  };
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -284,8 +384,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
   // ---------- Source-specific state ----------
   const doc = source === "primary" ? store.pdfJsDoc : store.secondaryPdfJsDoc;
-  const currentPage =
-    source === "primary" ? store.currentPage : store.secondaryCurrentPage;
+  // currentPage в bundle уже выбран по source (primary/secondary)
+  const currentPage = store.currentPage;
   const zoom = store.zoomLevel;
   const activeTool = store.activeTool;
   const pageRotations = store.pageRotations;
@@ -549,12 +649,19 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ctx.restore();
     }
 
-    // --- Eraser strokes (saved) — opaque white stamp brush ---
+    // --- Eraser strokes (saved) — маскировка цветом фона страницы (п.28) ---
     for (const stroke of myEraserStrokes) {
       if (stroke.points.length < 1) continue;
       ctx.save();
-      ctx.fillStyle = "rgba(255, 255, 255, 1.0)";
       const radius = (stroke.brushSize / 2) * scale;
+      const bgColor = sampleBackgroundColor(
+        canvasRef.current,
+        `er|${stroke.id}|${source}|${currentPage}|${Math.round(scale * 100)}`,
+        stroke.points,
+        radius,
+        scale,
+      );
+      ctx.fillStyle = bgColor;
       for (const pt of stroke.points) {
         ctx.beginPath();
         ctx.arc(pt.x * scale, pt.y * scale, radius, 0, Math.PI * 2);
@@ -566,8 +673,14 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // --- Current eraser stroke being drawn ---
     if (isErasing && currentEraserStroke.length >= 1) {
       ctx.save();
-      ctx.fillStyle = "rgba(255, 255, 255, 1.0)";
       const radius = (store.eraserSize / 2) * scale;
+      ctx.fillStyle = sampleBackgroundColor(
+        canvasRef.current,
+        `erc|${source}|${currentPage}|${Math.round(scale * 100)}`,
+        currentEraserStroke,
+        radius,
+        scale,
+      );
       for (const pt of currentEraserStroke) {
         ctx.beginPath();
         ctx.arc(pt.x * scale, pt.y * scale, radius, 0, Math.PI * 2);
@@ -664,20 +777,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       }
     }
 
-    // --- Text annotations (primary only) ---
+    // --- Text annotations (primary only) — п.27: реальные метрики + автоперенос ---
     const annotations = store.textAnnotations.filter(
       (a) => a.pageIndex === currentPage && a.source === source
     );
     for (const annotation of annotations) {
-      const scaledX = annotation.x * scale;
-      const scaledY = annotation.y * scale;
       const scaledFontSize = annotation.fontSize * scale;
-
       ctx.save();
       ctx.font = `${scaledFontSize}px ${annotation.font}, serif`;
       ctx.fillStyle = annotation.color;
       ctx.globalAlpha = 0.8;
-      ctx.fillText(annotation.text, scaledX, scaledY);
+      // Автоперенос по ширине страницы от точки вставки
+      const maxWidth = Math.max(40, pageDims.width * scale - annotation.x * scale - 4);
+      const lines = wrapAnnotationLines(ctx, annotation.text, maxWidth);
+      let ty = annotation.y * scale;
+      const lineHeight = scaledFontSize * 1.25;
+      for (const line of lines) {
+        ctx.fillText(line, annotation.x * scale, ty);
+        ty += lineHeight;
+      }
       ctx.restore();
     }
 
@@ -826,6 +944,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     myDrawingStrokes,
     transformFragmentRotation,
     rotation,
+    pageDims,
     brushCursor,
   ]);
 
@@ -833,6 +952,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   useEffect(() => {
     renderPage();
   }, [renderPage]);
+
+  // П.17: сброс кэша блюра кисти «Сглаживание» при смене страницы/документа
+  useEffect(() => {
+    resetSmoothBrushCache();
+  }, [doc, currentPage, docVersion]);
+
+  // П.31: «По ширине» — подгонка масштаба под ширину контейнера
+  useEffect(() => {
+    if (source !== "primary") return;
+    const onFitWidth = () => {
+      const container = containerRef.current;
+      if (!container || pageDims.width === 0) return;
+      const available = container.clientWidth - 40;
+      const needed = available / (pageDims.width * 1.5);
+      usePdfEditorStore.getState().setZoomLevel(Math.max(0.25, Math.min(3, needed)));
+    };
+    window.addEventListener("pdf-fit-width", onFitWidth);
+    return () => window.removeEventListener("pdf-fit-width", onFitWidth);
+  }, [source, pageDims.width]);
 
   // Re-draw overlays when deps change
   useEffect(() => {
@@ -946,20 +1084,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
         const origViewport = page.getViewport({ scale: 1, rotation: totalRotation });
 
-        const dataUrl = tempCanvas.toDataURL("image/png");
+        // П.14: Blob + objectURL вместо base64 dataURL
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          tempCanvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png")
+        );
+        const { registerBlobUrl } = await import("@/lib/fragment-store");
+        const imageUrl = registerBlobUrl(blob);
         const img = new Image();
-        img.src = dataUrl;
+        img.src = imageUrl;
         if (img.complete) {
-          imageCacheRef.current.set(dataUrl, img);
+          imageCacheRef.current.set(imageUrl, img);
         } else {
           img.onload = () => {
-            imageCacheRef.current.set(dataUrl, img);
+            imageCacheRef.current.set(imageUrl, img);
             drawOverlays();
           };
         }
 
         return {
-          imageData: dataUrl,
+          imageData: imageUrl,
           x: docX,
           y: docY,
           width: docW,
@@ -983,8 +1126,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   // ---------- Paste fragment at given doc coords ----------
   const pasteAt = useCallback(
     (docX: number, docY: number) => {
-      if (!store.clipboardFragment) return;
-      const frag = store.clipboardFragment;
+      const st = usePdfEditorStore.getState();
+      if (!st.clipboardFragment) return;
+      const frag = st.clipboardFragment;
 
       const newFp: PlacedFragment = {
         id: Date.now().toString() + Math.random().toString(36).slice(2),
@@ -998,7 +1142,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         placedRotation: rotation,
       };
 
-      store.addPlacedFragment(newFp);
+      st.addPlacedFragment(newFp);
       // Fragment already pushed its own history layer — subsequent drag is silent
       fragInteractionRef.current = { pushed: true, label: "" };
       setSelectedPlacedId(newFp.id);
@@ -1008,12 +1152,14 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         offsetY: frag.height / 2,
       });
     },
-    [store.clipboardFragment, source, currentPage, store.addPlacedFragment]
+    [source, currentPage, rotation]
   );
 
   // ---------- Mouse handlers ----------
   const handleMouseDown = (e: React.MouseEvent) => {
     if (!doc) return;
+    // П.29: в режиме «Просмотр» редактирование отключено
+    if (store.uiMode === "view") return;
     const coords = getCanvasCoords(e);
     const docX = coords.x / scale;
     const docY = coords.y / scale;
@@ -1338,7 +1484,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
           // Fallback to display canvas capture
           if (!fragment && canvasRef.current) {
-            const imageData = captureCanvasFragment(
+            const imageData = await captureCanvasFragment(
               canvasRef.current,
               x,
               y,
@@ -1466,8 +1612,12 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   };
 
   // ---------- Keyboard shortcuts ----------
+  // П.16: обработчик не пересоздаётся на каждый рендер — данные читаются
+  // через usePdfEditorStore.getState() в момент нажатия; зависимости —
+  // только примитивы, реально влияющие на поведение.
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const st = usePdfEditorStore.getState();
       const target = e.target as HTMLElement;
       const isInput =
         target instanceof HTMLInputElement ||
@@ -1481,7 +1631,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         setResizingFragment(null);
         setStickyDragState(null);
         setEditingStickyId(null);
-        store.setActiveTool(null);
+        st.setActiveTool(null);
         return;
       }
 
@@ -1489,12 +1639,14 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       // otherwise every shortcut fires twice when the secondary panel is open
       if (source !== "primary") return;
 
+      const viewMode = st.uiMode === "view";
+
       if (
         (e.ctrlKey || e.metaKey) &&
         (e.key === "v" || e.key === "V") &&
         !e.shiftKey
       ) {
-        if (store.clipboardFragment && !isInput) {
+        if (st.clipboardFragment && !isInput && !viewMode) {
           e.preventDefault();
           const centerX = canvasSize.width / scale / 2;
           const centerY = canvasSize.height / scale / 2;
@@ -1504,9 +1656,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       }
 
       if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
-        if (store.selectedFragment && !isInput) {
+        if (st.selectedFragment && !isInput) {
           e.preventDefault();
-          store.copyFragment();
+          st.copyFragment();
           return;
         }
       }
@@ -1519,7 +1671,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ) {
         if (!isInput) {
           e.preventDefault();
-          store.redo();
+          st.redo();
           return;
         }
       }
@@ -1532,7 +1684,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ) {
         if (!isInput) {
           e.preventDefault();
-          store.undo();
+          st.undo();
           return;
         }
       }
@@ -1550,19 +1702,19 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           editingStickyId &&
           target instanceof HTMLTextAreaElement;
 
-        if (selectedPlacedId && !isInput && !isStickyEditing) {
+        if (selectedPlacedId && !isInput && !isStickyEditing && !viewMode) {
           e.preventDefault();
-          store.removePlacedFragment(selectedPlacedId);
+          st.removePlacedFragment(selectedPlacedId);
           setSelectedPlacedId(null);
           setDraggingFragment(null);
           return;
         }
 
         if (isStickyEditing) {
-          const note = store.stickyNotes.find((n) => n.id === editingStickyId);
+          const note = st.stickyNotes.find((n) => n.id === editingStickyId);
           if (note && note.text.trim() === "") {
             e.preventDefault();
-            store.removeStickyNote(editingStickyId!);
+            st.removeStickyNote(editingStickyId!);
             setEditingStickyId(null);
             return;
           }
@@ -1570,22 +1722,22 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           return;
         }
 
-        if (!isInput) {
+        if (!isInput && !viewMode) {
           e.preventDefault();
           // Remove last mark annotation on current page
-          const pageMarks = store.markAnnotations.filter(
+          const pageMarks = st.markAnnotations.filter(
             (m) => m.pageIndex === currentPage
           );
           if (pageMarks.length > 0) {
-            store.removeMarkAnnotation(pageMarks[pageMarks.length - 1].id);
+            st.removeMarkAnnotation(pageMarks[pageMarks.length - 1].id);
             return;
           }
           // Remove last drawing stroke on current page
-          const pageStrokes = store.drawingStrokes.filter(
+          const pageStrokes = st.drawingStrokes.filter(
             (s) => s.source === source && s.pageIndex === currentPage
           );
           if (pageStrokes.length > 0) {
-            store.removeDrawingStroke(
+            st.removeDrawingStroke(
               pageStrokes[pageStrokes.length - 1].id
             );
             return;
@@ -1598,10 +1750,11 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         selectedPlacedId &&
         !isInput &&
         !e.ctrlKey &&
-        !e.metaKey
+        !e.metaKey &&
+        !viewMode
       ) {
         const step = e.shiftKey ? 5 : 1;
-        const fragment = store.placedFragments.find(
+        const fragment = st.placedFragments.find(
           (f) => f.id === selectedPlacedId
         );
         if (
@@ -1616,7 +1769,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           const dy =
             e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
           // Coalesced layer: an arrow-key burst merges into a single undo step
-          store.updatePlacedFragment(selectedPlacedId, {
+          st.updatePlacedFragment(selectedPlacedId, {
             x: fragment.x + dx,
             y: fragment.y + dy,
           }, { key: `frag-move-${selectedPlacedId}` });
@@ -1626,29 +1779,35 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
       if (isInput) return;
 
+      // П.29: в режиме «Просмотр» доступны только зум-клавиши
+      if (viewMode) {
+        if (e.key === "+" || e.key === "=") st.setZoomLevel(st.zoomLevel + 0.25);
+        if (e.key === "-") st.setZoomLevel(st.zoomLevel - 0.25);
+        return;
+      }
+
       // Tool shortcuts
-      if (e.key === "t" || e.key === "T") store.setActiveTool("text");
+      if (e.key === "t" || e.key === "T") st.setActiveTool("text");
       if (e.key === "i" && !e.ctrlKey && !e.metaKey)
-        store.setActiveTool("eyedropper");
+        st.setActiveTool("eyedropper");
       if (e.key === "e" && !e.ctrlKey && !e.metaKey)
-        store.setActiveTool("eraser");
+        st.setActiveTool("eraser");
       if (e.key === "s" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        store.setActiveTool("crop");
+        st.setActiveTool("crop");
       }
       if (e.key === "v" && !e.ctrlKey && !e.metaKey)
-        store.setActiveTool("paste");
-      if (e.key === "p" || e.key === "P") store.setActiveTool("pen");
-      if (e.key === "h" || e.key === "H") store.setActiveTool("highlight");
-      if (e.key === "n" || e.key === "N") store.setActiveTool("sticky");
-      if (e.key === "+" || e.key === "=") store.setZoomLevel(zoom + 0.25);
-      if (e.key === "-") store.setZoomLevel(zoom - 0.25);
+        st.setActiveTool("paste");
+      if (e.key === "p" || e.key === "P") st.setActiveTool("pen");
+      if (e.key === "h" || e.key === "H") st.setActiveTool("highlight");
+      if (e.key === "n" || e.key === "N") st.setActiveTool("sticky");
+      if (e.key === "+" || e.key === "=") st.setZoomLevel(st.zoomLevel + 0.25);
+      if (e.key === "-") st.setZoomLevel(st.zoomLevel - 0.25);
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
-    store,
     zoom,
     pasteAt,
     canvasSize,
@@ -1724,33 +1883,33 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     if (!activeTool) return null;
     switch (activeTool) {
       case "text":
-        return "📝 Текст — кликните для добавления";
+        return t("📝 Текст — кликните для добавления");
       case "eyedropper":
-        return "💧 Пипетка — кликните для выбора цвета";
+        return t("💧 Пипетка — кликните для выбора цвета");
       case "crop":
         return capturing
-          ? "⏳ Захвачен фрагмент высокого качества..."
-          : "✂️ Выделение — выделите фрагмент";
+          ? t("⏳ Захвачен фрагмент высокого качества...")
+          : t("✂️ Выделение — выделите фрагмент");
       case "paste":
-        return "📋 Вставка — кликните для вставки (или Ctrl+V)";
+        return t("📋 Вставка — кликните для вставки (или Ctrl+V)");
       case "eraser":
         return isErasing
-          ? "🧽 Ластик — ведите, чтобы стереть рисунок и текст"
-          : "🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)";
+          ? t("🧽 Ластик — ведите, чтобы стереть рисунок и текст")
+          : t("🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)");
       case "pen":
-        return "✏️ Карандаш — рисуйте свободные линии";
+        return t("✏️ Карандаш — рисуйте свободные линии");
       case "lighten":
-        return "☀️ Осветление — ведите кистью по тёмным местам";
+        return t("☀️ Осветление — ведите кистью по тёмным местам");
       case "darken":
-        return "🌙 Затемнение — ведите кистью по светлым местам";
+        return t("🌙 Затемнение — ведите кистью по светлым местам");
       case "smooth":
-        return "💧 Сглаживание — размывает шум и зерно скана";
+        return t("💧 Сглаживание — размывает шум и зерно скана");
       case "highlight":
-        return "🟢 Выделение — выделите область для подсветки";
+        return t("🟢 Выделение — выделите область для подсветки");
       case "underline":
-        return "Подчёркивание — выделите область для подчёркивания";
+        return t("Подчёркивание — выделите область для подчёркивания");
       case "sticky":
-        return "📌 Заметка — кликните для добавления заметки";
+        return t("📌 Заметка — кликните для добавления заметки");
       default:
         return null;
     }
@@ -1806,41 +1965,41 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             </div>
           </div>
           <p className="text-lg font-semibold text-slate-400">
-            {dropActive ? "Отпустите файл — откроем!" : "Добро пожаловать в Редактор PDF"}
+            {dropActive ? t("Отпустите файл — откроем!") : t("Добро пожаловать в Редактор PDF")}
           </p>
           <p className="text-sm mt-1.5 text-slate-300 text-center max-w-sm">
             {dropActive
-              ? "PDF откроется для редактирования, JPEG / PNG станут страницами"
+              ? t("PDF откроется для редактирования, JPEG / PNG станут страницами")
               : isPrimary
-                ? "Нажмите «Открыть» на панели инструментов или перетащите сюда PDF, JPEG или PNG"
-                : "Откройте PDF-источник через панель инструментов"}
+                ? t("Нажмите «Открыть» на панели инструментов или перетащите сюда PDF, JPEG или PNG")
+                : t("Откройте PDF-источник через панель инструментов")}
           </p>
           <div className="flex flex-wrap justify-center gap-2 mt-6 max-w-md">
-            <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
+            <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               Поворот и выравнивание
             </div>
-            <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
+            <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
               Текст и заметки
             </div>
-            <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
+            <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
               JPEG / PNG → PDF
             </div>
-            <div className="flex items-center gap-1.5 bg-white px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
+            <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
               Слои и отмена
             </div>
           </div>
         </div>
       ) : (
-        <div ref={wrapperRef} className="relative inline-block">
+        <div ref={wrapperRef} className="relative inline-block ed-fade-in">
           {rendering && (
             <div className="absolute top-2 right-2 z-10">
               <div className="flex items-center gap-1.5 bg-slate-800/80 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full">
                 <Loader2 className="h-3 w-3 animate-spin" />
-                Загрузка...
+                t("Загрузка...")
               </div>
             </div>
           )}
@@ -1861,13 +2020,114 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             </div>
           )}
 
-          {selectedPlacedId && !draggingFragment && (
-            <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10">
-              <div className="bg-slate-700/80 backdrop-blur-sm text-white text-[10px] px-3 py-1.5 rounded-full shadow-lg font-medium whitespace-nowrap">
-                ← ↑ ↓ → переместить · Shift = крупный шаг · Delete — удалить · Esc — снять выделение
+          {/* П.25: контекстная панель свойств выделенного фрагмента */}
+          {selectedPlacedId && !draggingFragment && store.uiMode === "edit" && (() => {
+            const fp = store.placedFragments.find((f) => f.id === selectedPlacedId);
+            if (!fp) return null;
+            return (
+              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10">
+                <div className="bg-slate-800/95 backdrop-blur-sm text-white rounded-xl shadow-2xl px-3 py-2 flex items-center gap-2 flex-wrap max-w-[92vw]">
+                  <Move className="h-3.5 w-3.5 text-violet-300 shrink-0" />
+                  <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                    W
+                    <input
+                      type="number"
+                      value={Math.round(fp.width)}
+                      onChange={(e) => {
+                        const v = Math.max(5, parseInt(e.target.value) || 5);
+                        usePdfEditorStore.getState().updatePlacedFragment(fp.id, { width: v }, { key: `frag-props-${fp.id}` });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-slate-700/80 text-white text-[10px] outline-none focus:ring-1 focus:ring-violet-400"
+                      aria-label="W"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                    H
+                    <input
+                      type="number"
+                      value={Math.round(fp.height)}
+                      onChange={(e) => {
+                        const v = Math.max(5, parseInt(e.target.value) || 5);
+                        usePdfEditorStore.getState().updatePlacedFragment(fp.id, { height: v }, { key: `frag-props-${fp.id}` });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-slate-700/80 text-white text-[10px] outline-none focus:ring-1 focus:ring-violet-400"
+                      aria-label="H"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                    X
+                    <input
+                      type="number"
+                      value={Math.round(fp.x)}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value) || 0;
+                        usePdfEditorStore.getState().updatePlacedFragment(fp.id, { x: v }, { key: `frag-props-${fp.id}` });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-slate-700/80 text-white text-[10px] outline-none focus:ring-1 focus:ring-violet-400"
+                      aria-label="X"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                    Y
+                    <input
+                      type="number"
+                      value={Math.round(fp.y)}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value) || 0;
+                        usePdfEditorStore.getState().updatePlacedFragment(fp.id, { y: v }, { key: `frag-props-${fp.id}` });
+                      }}
+                      className="w-14 px-1 py-0.5 rounded bg-slate-700/80 text-white text-[10px] outline-none focus:ring-1 focus:ring-violet-400"
+                      aria-label="Y"
+                    />
+                  </label>
+                  <div className="flex items-center gap-1 ml-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const st = usePdfEditorStore.getState();
+                        const copy: PlacedFragment = {
+                          ...fp,
+                          id: Date.now().toString() + Math.random().toString(36).slice(2),
+                          x: fp.x + 10,
+                          y: fp.y + 10,
+                        };
+                        st.addPlacedFragment(copy);
+                      }}
+                      title={t("Дублирование фрагмента")}
+                      aria-label={t("Дублирование фрагмента")}
+                      className="h-6 w-6 rounded-md bg-slate-700/80 hover:bg-emerald-600/80 flex items-center justify-center transition-colors"
+                    >
+                      <CopyPlus className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => usePdfEditorStore.getState().bringFragmentToFront(fp.id)}
+                      title={t("На передний план")}
+                      aria-label={t("На передний план")}
+                      className="h-6 w-6 rounded-md bg-slate-700/80 hover:bg-sky-600/80 flex items-center justify-center transition-colors"
+                    >
+                      <ArrowUpToLine className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        usePdfEditorStore.getState().removePlacedFragment(fp.id);
+                        setSelectedPlacedId(null);
+                      }}
+                      title={t("Удаление фрагмента")}
+                      aria-label={t("Удаление фрагмента")}
+                      className="h-6 w-6 rounded-md bg-slate-700/80 hover:bg-red-600/80 flex items-center justify-center transition-colors"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                    <span className="text-[9px] text-slate-400 whitespace-nowrap ml-1 hidden md:inline">
+                      ← ↑ ↓ → · Shift — шаг · Delete · Esc
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {draggingFragment && (
             <div className="absolute top-2 left-1/2 -translate-x-1/2 z-10">
@@ -1939,7 +2199,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                       setTextInput("");
                     }
                   }}
-                  placeholder="Введите текст..."
+                  placeholder={t("Введите текст...")}
                   autoFocus
                   className="outline-none text-sm min-w-[200px] bg-transparent"
                   style={{
@@ -1948,6 +2208,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                     color: store.currentTextColor,
                   }}
                 />
+                {(() => {
+                  // П.27: живая подсказка — текст шире страницы будет перенесён
+                  try {
+                    const measure = document.createElement("canvas").getContext("2d");
+                    if (measure) {
+                      const maxW = pageDims.width - textPosition.x - 4;
+                      const fontCss = `${store.currentFontSize}px ${store.currentFont}, sans-serif`;
+                      measure.font = fontCss;
+                      if (measure.measureText(textInput).width > maxW) {
+                        return (
+                          <p className="text-[10px] text-amber-600 mt-1">
+                            {t("Текст будет перенесён по ширине страницы")}
+                          </p>
+                        );
+                      }
+                    }
+                  } catch {}
+                  return null;
+                })()}
                 <div className="flex gap-1.5 mt-1.5">
                   <button
                     onClick={commitText}
@@ -2080,7 +2359,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                         }
                       }, 150);
                     }}
-                    placeholder="Заметка..."
+                    placeholder={t("Заметка...")}
                     className="w-full h-full bg-transparent border-none outline-none resize-none text-xs text-gray-800 placeholder-gray-400"
                     style={{
                       minHeight: 50 * scale,

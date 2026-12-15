@@ -9,7 +9,11 @@ import { Toolbar } from "@/components/pdf-editor/toolbar";
 import { CanvasViewer } from "@/components/pdf-editor/canvas-viewer";
 import { ThumbnailSidebar } from "@/components/pdf-editor/thumbnail-sidebar";
 import { SaveAsDialog } from "@/components/pdf-editor/save-as-dialog";
+import { StatusBar } from "@/components/pdf-editor/status-bar";
+import { CommandPalette } from "@/components/pdf-editor/command-palette";
+import { ShortcutsDialog, openShortcutsDialog } from "@/components/pdf-editor/shortcuts-dialog";
 import { requestSaveAs } from "@/lib/save-as";
+import { t, useLang, getLang, setLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
@@ -19,8 +23,10 @@ import {
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   Clipboard, Loader2, GripVertical, X, Save,
   Crop, SunMedium, Palette, Info, Mail, Keyboard, Printer, Check,
+  Languages, Clock, Eye, PencilLine, Cpu,
 } from "lucide-react";
 import appPackage from "../../package.json";
+import { wrapAnnotationLines } from "@/lib/text-metrics";
 
 const FONT_MAP: Record<string, string> = {
   "Times New Roman": "TimesRoman",
@@ -79,6 +85,53 @@ function dataUrlToBytes(dataUrl: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+
+/**
+ * П.28 (сохранение): цвет фона страницы под штрихом ластика.
+ * Сэмплы берутся с краёв штриха на уже собранном канвасе (регулировка
+ * яркости применена) — так заплатка сливается с реальным фоном.
+ */
+const eraserBgSaveCache = new Map<string, string>();
+function sampleEraserBgForSave(
+  compCanvas: HTMLCanvasElement,
+  pageNum: number,
+  strokeId: string,
+  points: Array<{ x: number; y: number }>,
+  radiusPx: number,
+  renderScale: number,
+): string {
+  const cacheKey = `${pageNum}|${strokeId}|${points.length}|${Math.round(radiusPx)}`;
+  const cached = eraserBgSaveCache.get(cacheKey);
+  if (cached) return cached;
+  const fallback = "white";
+  const ctx = compCanvas.getContext("2d");
+  if (!ctx || points.length === 0) return fallback;
+  try {
+    let r = 0, g = 0, b = 0, n = 0;
+    const step = Math.max(1, Math.floor(points.length / 10));
+    const off = Math.max(2, radiusPx * 1.35);
+    for (let i = 0; i < points.length; i += step) {
+      const cx = points[i].x * renderScale;
+      const cy = points[i].y * renderScale;
+      const offsets: Array<[number, number]> = [[off, 0], [-off, 0], [0, off], [0, -off]];
+      for (const [ox, oy] of offsets) {
+        const x = Math.round(cx + ox);
+        const y = Math.round(cy + oy);
+        if (x < 0 || y < 0 || x >= compCanvas.width || y >= compCanvas.height) continue;
+        const d = ctx.getImageData(x, y, 1, 1).data;
+        r += d[0]; g += d[1]; b += d[2]; n++;
+      }
+    }
+    if (n === 0) return fallback;
+    const color = `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
+    if (eraserBgSaveCache.size > 600) eraserBgSaveCache.clear();
+    eraserBgSaveCache.set(cacheKey, color);
+    return color;
+  } catch {
+    return fallback;
+  }
 }
 
 /** Auto-crop white edges from a canvas */
@@ -217,26 +270,43 @@ async function renderPageHighRes(
   return canvas;
 }
 
-/** Render text annotation to PNG bytes (supports Cyrillic and any font) */
+/** Render text annotation to PNG bytes — реальные метрики measureText (п.27) */
 function renderTextToPng(annotation: { text: string; font: string; fontSize: number; color: string }): Uint8Array {
-  // Measure text width with estimated metrics
   const padding = 4;
-  const textWidth = annotation.text.length * annotation.fontSize * 0.55;
-  const textHeight = annotation.fontSize * 1.3;
+  const fontCss = `${annotation.fontSize}px ${annotation.font}, sans-serif`;
+
+  const measure = document.createElement("canvas").getContext("2d");
+  if (!measure) return new Uint8Array(0);
+  measure.font = fontCss;
+
+  // Реальная ширина строки вместо оценки «0.55 × длина»
+  let textWidth = 0;
+  const rawLines = annotation.text.split("\n");
+  for (const line of rawLines) {
+    const w = measure.measureText(line).width;
+    if (w > textWidth) textWidth = w;
+  }
+  const lineHeight = annotation.fontSize * 1.25;
+  const textHeight = rawLines.length * lineHeight;
+
   const canvasW = Math.ceil(textWidth + padding * 2);
   const canvasH = Math.ceil(textHeight + padding * 2);
 
   const canvas = document.createElement("canvas");
-  canvas.width = canvasW;
-  canvas.height = canvasH;
+  canvas.width = Math.max(1, canvasW);
+  canvas.height = Math.max(1, canvasH);
   const ctx = canvas.getContext("2d");
   if (!ctx) return new Uint8Array(0);
 
   // Transparent background, text with specified color
-  ctx.font = `${annotation.fontSize}px ${annotation.font}, sans-serif`;
+  ctx.font = fontCss;
   ctx.fillStyle = annotation.color;
   ctx.textBaseline = "top";
-  ctx.fillText(annotation.text, padding, padding + annotation.fontSize * 0.15);
+  let ty = padding + annotation.fontSize * 0.15;
+  for (const line of rawLines) {
+    ctx.fillText(line, padding, ty);
+    ty += lineHeight;
+  }
 
   const dataUrl = canvas.toDataURL("image/png");
   return dataUrlToBytes(dataUrl);
@@ -407,11 +477,13 @@ async function compositePageCanvas(
   ctx.drawImage(pageCanvas, 0, 0);
   ctx.filter = "none";
 
-  // 2. Eraser strokes — opaque white, interpolated for smooth coverage
+  // 2. Eraser strokes — маскировка цветом фона страницы (п.28),
+  // interpolated for smooth coverage
   for (const stroke of eraserStrokes) {
     if (stroke.points.length === 0) continue;
-    ctx.fillStyle = "white";
     const halfBrush = (stroke.brushSize / 2) * renderScale;
+    // Цвет фона берём с краёв штриха на compCanvas (пейдж уже нарисован)
+    ctx.fillStyle = sampleEraserBgForSave(compCanvas, pageNum, stroke.id, stroke.points, halfBrush, renderScale);
     for (let j = 0; j < stroke.points.length; j++) {
       const px = stroke.points[j].x * renderScale;
       const py = stroke.points[j].y * renderScale;
@@ -585,13 +657,20 @@ async function compositePageCanvas(
     }
   }
 
-  // 6. Text annotations
+  // 6. Text annotations — автоперенос по ширине страницы (п.27)
   for (const a of textAnnotations) {
     ctx.save();
     ctx.font = `${a.fontSize * renderScale}px ${a.font}, sans-serif`;
     ctx.fillStyle = a.color;
     ctx.globalAlpha = 0.8;
-    ctx.fillText(a.text, a.x * renderScale, a.y * renderScale);
+    const maxWidth = Math.max(40, pw * renderScale - a.x * renderScale - 4);
+    const lines = wrapAnnotationLines(ctx, a.text, maxWidth);
+    let ty = a.y * renderScale;
+    const lineHeight = a.fontSize * renderScale * 1.25;
+    for (const line of lines) {
+      ctx.fillText(line, a.x * renderScale, ty);
+      ty += lineHeight;
+    }
     ctx.restore();
   }
 
@@ -834,6 +913,9 @@ async function autoCropCurrentPage() {
       pageAdjustments: newAdjustments,
       isProcessing: false,
     });
+    // П.17: битмапы прежних байтов не нужны
+    const { invalidatePageCache } = await import("@/lib/pdf-cache");
+    invalidatePageCache("primary");
   } catch (err) {
     console.error("Ошибка обрезки:", err);
     alert("Ошибка при обрезке краёв: " + String(err));
@@ -965,6 +1047,9 @@ async function cropToSelection() {
       selectedFragment: null,
       isProcessing: false,
     });
+    // П.17: битмапы прежних байтов не нужны
+    const { invalidatePageCache } = await import("@/lib/pdf-cache");
+    invalidatePageCache("primary");
   } catch (err) {
     console.error("Ошибка обрезки до выделения:", err);
     alert("Ошибка при обрезке до выделения: " + String(err));
@@ -1507,16 +1592,123 @@ async function renderPrintPreview(
   }
 }
 
+/** Окно диагностики памяти (п.18): метрики Electron + браузера */
+function MemoryMetricsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [data, setData] = useState<{
+    metrics: Array<{ pid: number; type: string; title: string; memory: { workingSet?: number; peakWorkingSet?: number; jsHeapUsedSize?: number } }>;
+    process: { rss: number; heapUsed: number; heapTotal: number; external: number; arrayBuffers: number; uptime: number; versions: { electron: string; node: string } };
+  } | null>(null);
+
+  const refresh = useCallback(async () => {
+    const api = (window as unknown as { electronAPI?: { getMemoryMetrics?: () => Promise<unknown> } }).electronAPI;
+    if (api?.getMemoryMetrics) {
+      const d = await api.getMemoryMetrics() as { metrics: never[]; process: never };
+      setData(d as never);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = setTimeout(() => {
+      void refresh();
+    }, 0);
+    return () => clearTimeout(id);
+  }, [open, refresh]);
+
+  const mb = (bytes?: number) =>
+    bytes === undefined ? "—" : (bytes / 1024 / 1024).toFixed(1) + " МБ";
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => (!o ? onClose() : undefined)}>
+      <DialogContent className="max-w-md" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <Cpu className="h-4 w-4 text-emerald-600" /> {t("Память (диагностика)")}
+          </DialogTitle>
+          <DialogDescription className="sr-only">{t("Метрики процесса")}</DialogDescription>
+        </DialogHeader>
+        {data ? (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">RSS (main)</span><span className="font-mono">{mb(data.process.rss)}</span></div>
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">JS heap</span><span className="font-mono">{mb(data.process.heapUsed)} / {mb(data.process.heapTotal)}</span></div>
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">external</span><span className="font-mono">{mb(data.process.external)}</span></div>
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">arrayBuffers</span><span className="font-mono">{mb(data.process.arrayBuffers)}</span></div>
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">uptime</span><span className="font-mono">{Math.floor(data.process.uptime / 60)} мин {data.process.uptime % 60} с</span></div>
+              <div className="flex justify-between px-3 py-1.5"><span className="text-slate-500">Electron / Node</span><span className="font-mono">{data.process.versions.electron} / {data.process.versions.node}</span></div>
+            </div>
+            <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100">
+              {data.metrics.map((m, i) => (
+                <div key={`${m.pid}-${i}`} className="flex justify-between px-3 py-1.5">
+                  <span className="text-slate-500 truncate">{m.type}{m.title ? ` · ${m.title}` : ""} (pid {m.pid})</span>
+                  <span className="font-mono shrink-0">
+                    {mb(m.memory.workingSet)}{m.memory.jsHeapUsedSize ? ` · heap ${mb(m.memory.jsHeapUsedSize)}` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="text-[10px] text-slate-400">
+              Методика замеров: docs/memory-profiler.md (п. 18 ROADMAP)
+            </p>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-400 py-6 text-center">
+            {(window as unknown as { electronAPI?: { getMemoryMetrics?: unknown } }).electronAPI?.getMemoryMetrics
+              ? "..."
+              : "Доступно только в настольной сборке (Electron)"}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" size="sm" onClick={refresh}>{t("Обновить")}</Button>
+          <Button size="sm" onClick={onClose}>{t("Закрыть")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** П.21: переключатель языка интерфейса (ru/en) */
+function LangToggle() {
+  const lang = useLang();
+  const label = lang === "ru" ? "RU" : "EN";
+  return (
+    <button
+      type="button"
+      onClick={() => setLang(lang === "ru" ? "en" : "ru")}
+      title={t("Язык")}
+      aria-label={t("Язык")}
+      className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+    >
+      <Languages className="h-3 w-3" />
+      {label}
+    </button>
+  );
+}
+
 export default function HomePage() {
-  const store = usePdfEditorStore();
-  const {
-    pdfFile, fileName, totalPages, currentPage, setCurrentPage,
-    clipboardFragment, selectedFragment, pickedColor,
-    isProcessing,
-    showSecondary, secondaryTotalPages, secondaryCurrentPage,
-    secondaryPanelWidth, setSecondaryPanelWidth,
-    pageRotations, pageAdjustments, clearPageAdjustment,
-  } = store;
+  useLang();
+  // П.16: точечные селекторы вместо подписки на весь store
+  const pdfFile = usePdfEditorStore((s) => s.pdfFile);
+  const fileName = usePdfEditorStore((s) => s.fileName);
+  const totalPages = usePdfEditorStore((s) => s.totalPages);
+  const currentPage = usePdfEditorStore((s) => s.currentPage);
+  const clipboardFragment = usePdfEditorStore((s) => s.clipboardFragment);
+  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
+  const pickedColor = usePdfEditorStore((s) => s.pickedColor);
+  const isProcessing = usePdfEditorStore((s) => s.isProcessing);
+  const showSecondary = usePdfEditorStore((s) => s.showSecondary);
+  const secondaryTotalPages = usePdfEditorStore((s) => s.secondaryTotalPages);
+  const secondaryCurrentPage = usePdfEditorStore((s) => s.secondaryCurrentPage);
+  const secondaryFileName = usePdfEditorStore((s) => s.secondaryFileName);
+  const secondaryPanelWidth = usePdfEditorStore((s) => s.secondaryPanelWidth);
+  const pageRotations = usePdfEditorStore((s) => s.pageRotations);
+  const pageAdjustments = usePdfEditorStore((s) => s.pageAdjustments);
+  const uiMode = usePdfEditorStore((s) => s.uiMode);
+  const setSecondaryPanelWidth = usePdfEditorStore((s) => s.setSecondaryPanelWidth);
+  const clearPageAdjustment = usePdfEditorStore((s) => s.clearPageAdjustment);
+  const setUiMode = usePdfEditorStore((s) => s.setUiMode);
+  const closeSecondaryPdf = usePdfEditorStore((s) => s.closeSecondaryPdf);
+  const setSecondaryCurrentPage = usePdfEditorStore((s) => s.setSecondaryCurrentPage);
 
   const isDragging = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1524,6 +1716,9 @@ export default function HomePage() {
   const printPreviewBusyRef = useRef(false);
   const [printPreviewBusy, setPrintPreviewBusy] = useState(false);
   const [printPreviewProgress, setPrintPreviewProgress] = useState(0);
+  const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  const [recentFiles, setRecentFiles] = useState<Array<{ path: string; name: string; dir: string }>>([]);
+  const isElectron = typeof window !== "undefined" && !!(window as unknown as { electronAPI?: { isElectron?: boolean } }).electronAPI?.isElectron;
   const [activeTheme, setActiveTheme] = useState<string>(() => {
     if (typeof window === "undefined") return "light";
     try {
@@ -1758,7 +1953,7 @@ export default function HomePage() {
           break;
         case "about":
           document
-            .querySelector('button[aria-label="О программе"]')
+            .querySelector('button[aria-label={t("О программе")}]')
             ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
           break;
       }
@@ -1778,6 +1973,59 @@ export default function HomePage() {
       offOpen?.();
     };
   }, []);
+
+  // ── П.14: шаблоны подписей из IndexedDB (+ миграция старого localStorage)
+  useEffect(() => {
+    void usePdfEditorStore.getState().loadSignatureTemplatesFromIdb();
+  }, []);
+
+  // ── П.19: состояние сохранения → main-процесс через IPC (без executeJavaScript-опроса)
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: { notifySaveState?: (state: { hasDocument: boolean; hasUnsavedChanges: boolean }) => void };
+    }).electronAPI;
+    if (!api?.notifySaveState) return;
+    const push = () => {
+      const st = usePdfEditorStore.getState();
+      api.notifySaveState!({ hasDocument: !!st.pdfFile, hasUnsavedChanges: st.hasUnsavedChanges });
+    };
+    push();
+    const unsub = usePdfEditorStore.subscribe(push);
+    return unsub;
+  }, []);
+
+  // ── П.18: меню «Справка → Память (диагностика)» → окно метрик
+  useEffect(() => {
+    const onMemoryMetrics = () => setMemoryDialogOpen(true);
+    window.addEventListener("pdf-memory-metrics", onMemoryMetrics);
+    return () => window.removeEventListener("pdf-memory-metrics", onMemoryMetrics);
+  }, []);
+
+  // ── П.21: переключение языка (из палитры команд)
+  useEffect(() => {
+    const onToggleLang = () => {
+      const next = getLang() === "ru" ? "en" : "ru";
+      setLang(next);
+    };
+    window.addEventListener("pdf-toggle-lang", onToggleLang);
+    return () => window.removeEventListener("pdf-toggle-lang", onToggleLang);
+  }, []);
+
+  // ── П.20: список недавних документов (Electron)
+  useEffect(() => {
+    if (!isElectron) return;
+    const api = (window as unknown as {
+      electronAPI?: { getRecentFiles?: () => Promise<Array<{ path: string; name: string; dir: string }>> };
+    }).electronAPI;
+    api?.getRecentFiles?.().then((list) => setRecentFiles(list || [])).catch(() => {});
+  }, [isElectron]);
+
+  const openRecent = async (path: string) => {
+    const api = (window as unknown as {
+      electronAPI?: { openRecentFile?: (p: string) => Promise<boolean> };
+    }).electronAPI;
+    if (api?.openRecentFile) await api.openRecentFile(path);
+  };
 
   // ── Перетаскивание PDF-файлов на окно: без документа — открыть,
   // с открытым документом — приклеить в конец (склейка)
@@ -1837,6 +2085,7 @@ export default function HomePage() {
     };
   }, []);
 
+  const setCurrentPage = usePdfEditorStore((s) => s.setCurrentPage);
   const goToPage = (p: number) => { if (p >= 1 && p <= totalPages) setCurrentPage(p); };
 
   const currentRotation = pageRotations[currentPage] || 0;
@@ -1857,7 +2106,7 @@ export default function HomePage() {
           {/* Logo icon — beautiful generated artwork */}
           <div className="relative group">
             <div className="h-10 w-10 rounded-xl overflow-hidden shadow-lg shadow-emerald-500/25 ring-1 ring-black/10 transition-transform duration-200 group-hover:scale-105">
-              <img src="/logo-new2.png" alt="Логотип Редактор PDF" className="h-full w-full object-cover" />
+              <img src="/logo-new2.png" alt={t("Редактор PDF")} className="h-full w-full object-cover" />
             </div>
             <div className="absolute inset-0 rounded-xl ring-1 ring-inset ring-white/25 pointer-events-none" />
           </div>
@@ -1866,23 +2115,23 @@ export default function HomePage() {
                  в шапке приложения — имя открытого файла */}
             <h1
               className="text-sm font-bold text-slate-800 tracking-tight truncate max-w-[320px]"
-              title={fileName || "Редактор PDF"}
+              title={fileName || t("Редактор PDF")}
             >
-              {fileName || "Редактор PDF"}
+              {fileName || t("Редактор PDF")}
             </h1>
             <p className="text-[10px] text-slate-600 font-medium leading-tight hidden sm:block">
-              {pdfFile ? `Страница ${currentPage} из ${totalPages}` : "Профессиональное редактирование документов"}
+              {pdfFile ? t("Страница {0} из {1}", [String(currentPage), String(totalPages)]) : t("Профессиональное редактирование документов")}
             </p>
           </div>
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
-                aria-label="Настройки темы"
+                aria-label={t("Тема")}
                 className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
               >
                 <Palette className="h-3 w-3" />
-                <span className="hidden md:inline">Тема</span>
+                <span className="hidden md:inline">{t("Тема")}</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-44 p-1.5 max-h-[320px] overflow-y-auto" side="bottom" align="start">
@@ -1907,52 +2156,60 @@ export default function HomePage() {
               ))}
             </PopoverContent>
           </Popover>
+          {/* П.20: недавние документы (Electron) */}
+          {isElectron && (
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t("Недавние")}
+                  className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+                >
+                  <Clock className="h-3 w-3" />
+                  <span className="hidden lg:inline">{t("Недавние")}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent className="w-72 p-1.5 max-h-[320px] overflow-y-auto" side="bottom" align="start">
+                {recentFiles.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 px-2 py-2">{t("Нет недавних документов")}</p>
+                ) : (
+                  recentFiles.map((f) => (
+                    <button
+                      key={f.path}
+                      type="button"
+                      onClick={() => void openRecent(f.path)}
+                      className="w-full flex flex-col items-start px-2 py-1.5 rounded-md hover:bg-slate-100 text-left transition-colors"
+                      title={f.path}
+                    >
+                      <span className="text-xs font-medium text-slate-700 truncate w-full">{f.name}</span>
+                      <span className="text-[9px] text-slate-400 truncate w-full">{f.dir}</span>
+                    </button>
+                  ))
+                )}
+              </PopoverContent>
+            </Popover>
+          )}
+          {/* П.21: язык интерфейса */}
+          <LangToggle />
+          {/* П.37: окно горячих клавиш с поиском */}
+          <button
+            type="button"
+            aria-label={t("Горячие клавиши")}
+            onClick={openShortcutsDialog}
+            className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
+          >
+            <Keyboard className="h-3 w-3" />
+            <span className="hidden lg:inline">{t("Горячие клавиши")}</span>
+          </button>
           <Popover>
             <PopoverTrigger asChild>
               <button
                 type="button"
-                aria-label="Горячие клавиши"
-                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-              >
-                <Keyboard className="h-3 w-3" />
-                <span className="hidden lg:inline">Горячие клавиши</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-64 p-3" side="bottom" align="start">
-              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">Горячие клавиши</p>
-              <div className="space-y-1">
-                {[
-                  ["Ctrl + O", "Открыть PDF"],
-                  ["Ctrl + S", "Сохранить"],
-                  ["Ctrl + Z", "Отменить"],
-                  ["Ctrl + Y", "Повторить"],
-                  ["Ctrl + C", "Копировать фрагмент"],
-                  ["Ctrl + V", "Вставить фрагмент"],
-                  ["T", "Текст"],
-                  ["P", "Перо"],
-                  ["E", "Ластик"],
-                  ["H", "Выделение"],
-                  ["S", "Выделить фрагмент"],
-                  ["N", "Заметка"],
-                  ["Esc", "Сбросить инструмент"],
-                ].map(([k, label]) => (
-                  <div key={k} className="flex items-center justify-between gap-3">
-                    <kbd className="text-[10px] font-mono font-semibold bg-slate-100 border border-slate-200 rounded px-1.5 py-0.5 text-slate-600 whitespace-nowrap">{k}</kbd>
-                    <span className="text-[11px] text-slate-600 text-right">{label}</span>
-                  </div>
-                ))}
-              </div>
-            </PopoverContent>
-          </Popover>
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label="О программе"
+                aria-label={t("О программе")}
                 className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
               >
                 <Info className="h-3 w-3" />
-                <span className="hidden md:inline">О программе</span>
+                <span className="hidden md:inline">{t("О программе")}</span>
               </button>
             </PopoverTrigger>
             <PopoverContent className="w-80 p-0 overflow-hidden rounded-2xl border-slate-200/80 shadow-2xl" side="bottom" align="start">
@@ -1972,14 +2229,14 @@ export default function HomePage() {
                   </div>
                 </div>
                 <div className="absolute right-4 top-4 text-right text-white">
-                  <p className="text-[9px] uppercase tracking-[0.2em] opacity-80 font-semibold">Версия</p>
+                  <p className="text-[9px] uppercase tracking-[0.2em] opacity-80 font-semibold">{t("Версия")}</p>
                   <p className="text-xl font-bold leading-none drop-shadow-sm">{appPackage.version}</p>
                 </div>
               </div>
               {/* Body */}
               <div className="px-4 pb-4 pt-8 space-y-3">
                 <div>
-                  <p className="text-base font-bold text-slate-800 tracking-tight">Редактор PDF</p>
+                  <p className="text-base font-bold text-slate-800 tracking-tight">{t("Редактор PDF")}</p>
                   <p className="text-[11px] font-semibold text-emerald-600">
                     Профессиональный редактор документов
                   </p>
@@ -1998,16 +2255,16 @@ export default function HomePage() {
                     <Mail className="h-3.5 w-3.5" />
                   </span>
                   <span className="min-w-0">
-                    <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">Обратная связь · разработчик</span>
+                    <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">{t("Обратная связь · разработчик")}</span>
                     <span className="block text-xs font-medium text-slate-700 truncate">flytimopheev@gmail.com</span>
                   </span>
                 </a>
                 <div className="grid grid-cols-2 gap-1.5">
                   {[
-                    { dot: "bg-emerald-400", label: "Слои и история" },
-                    { dot: "bg-amber-400", label: "JPEG / PNG → PDF" },
-                    { dot: "bg-violet-400", label: "Текст и заметки" },
-                    { dot: "bg-sky-400", label: "Сжатие и экспорт" },
+                    { dot: "bg-emerald-400", label: t("Слои и история") },
+                    { dot: "bg-amber-400", label: t("JPEG / PNG → PDF") },
+                    { dot: "bg-violet-400", label: t("Текст и заметки") },
+                    { dot: "bg-sky-400", label: t("Сжатие и экспорт") },
                   ].map((f) => (
                     <div
                       key={f.label}
@@ -2019,13 +2276,13 @@ export default function HomePage() {
                   ))}
                 </div>
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-                  <p className="text-[10px] text-slate-500">Для РЕД ОС (x86_64) · {new Date().getFullYear()}</p>
+                  <p className="text-[10px] text-slate-500">{t("Для РЕД ОС (x86_64)")} · {new Date().getFullYear()}</p>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
-                      Лицензия MIT
+                      {t("Лицензия MIT")}
                     </span>
                     <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
-                      Офлайн
+                      {t("Офлайн")}
                     </span>
                   </div>
                 </div>
@@ -2036,12 +2293,12 @@ export default function HomePage() {
         <div className="flex items-center gap-2">
           {isProcessing && (
             <div className="flex items-center gap-1.5 text-xs text-emerald-600 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200/60">
-              <Loader2 className="h-3 w-3 animate-spin" /> Обработка...
+              <Loader2 className="h-3 w-3 animate-spin" /> {t("Обработка...")}
             </div>
           )}
           {clipboardFragment && (
             <Badge variant="secondary" className="text-[10px] px-2.5 py-0.5 bg-violet-50 text-violet-700 border-violet-200/80 rounded-full font-medium">
-              <Clipboard className="h-3 w-3 mr-1" /> В буфере
+              <Clipboard className="h-3 w-3 mr-1" /> {t("В буфере")}
             </Badge>
           )}
           {hasRotation && (
@@ -2054,13 +2311,13 @@ export default function HomePage() {
               variant="secondary"
               className="text-[10px] px-2.5 py-0.5 bg-sky-50 text-sky-700 border-sky-200/80 rounded-full font-medium cursor-pointer hover:bg-sky-100 transition-colors"
               onClick={() => clearPageAdjustment(currentPage)}
-              title="Нажмите для сброса"
+              title={t("Сброс яркости / контраста")}
             >
               <SunMedium className="h-3 w-3 mr-1" /> Ярк:{currentAdj.brightness > 0 ? "+" : ""}{currentAdj.brightness} Конт:{currentAdj.contrast > 0 ? "+" : ""}{currentAdj.contrast}
             </Badge>
           )}
           {pickedColor && pdfFile && (
-            <div className="flex items-center gap-1.5 bg-white px-2 py-1 rounded-lg border border-slate-200/60 shadow-sm">
+            <div className="flex items-center gap-1.5 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200/60 shadow-sm">
               <div className="w-4 h-4 rounded-md shadow-sm ring-1 ring-black/10" style={{ backgroundColor: pickedColor }} />
               <span className="text-[10px] font-mono text-slate-500 font-medium">{pickedColor}</span>
             </div>
@@ -2076,7 +2333,7 @@ export default function HomePage() {
       <div className="flex flex-1 overflow-hidden">
         {/* Thumbnails sidebar */}
         {pdfFile && (
-          <div className="w-[120px] border-r border-slate-200/60 bg-white flex flex-col shrink-0">
+          <div className="w-[120px] border-r border-slate-200/60 bg-slate-50 flex flex-col shrink-0">
             <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-widest px-2.5 py-2 border-b border-slate-100">
               Страницы
             </div>
@@ -2087,88 +2344,7 @@ export default function HomePage() {
         {/* Main viewer */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0 bg-slate-100">
           <CanvasViewer source="primary" />
-          {pdfFile && (
-            <div className="flex items-center justify-between px-4 py-2 border-t border-slate-200/60 bg-white shrink-0">
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
-                  onClick={() => goToPage(1)}
-                  disabled={currentPage <= 1}
-                  title="Первая страница"
-                  aria-label="Первая страница"
-                >
-                  <ChevronsLeft className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
-                  onClick={() => goToPage(currentPage - 1)}
-                  disabled={currentPage <= 1}
-                  title="Предыдущая страница"
-                  aria-label="Предыдущая страница"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </Button>
-                <span className="text-xs text-slate-600 min-w-[80px] text-center font-medium">
-                  Стр. <input
-                    type="number"
-                    min={1}
-                    max={totalPages}
-                    value={currentPage}
-                    onChange={(e) => goToPage(parseInt(e.target.value) || 1)}
-                    className="w-10 text-center border-b-2 border-emerald-300 outline-none text-xs font-bold bg-transparent focus:border-emerald-500 transition-colors"
-                  /> из {totalPages}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
-                  onClick={() => goToPage(currentPage + 1)}
-                  disabled={currentPage >= totalPages}
-                  title="Следующая страница"
-                  aria-label="Следующая страница"
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50"
-                  onClick={() => goToPage(totalPages)}
-                  disabled={currentPage >= totalPages}
-                  title="Последняя страница"
-                  aria-label="Последняя страница"
-                >
-                  <ChevronsRight className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-              {selectedFragment && (
-                <div className="flex items-center gap-2 text-[10px] text-slate-500 bg-slate-50 px-2 py-1 rounded-md">
-                  <span className="font-medium">Фрагмент: {Math.round(selectedFragment.width)}×{Math.round(selectedFragment.height)}</span>
-                  <Separator orientation="vertical" className="h-3" />
-                  <span>{selectedFragment.sourceFileName} — стр. {selectedFragment.sourcePageIndex}</span>
-                </div>
-              )}
-              {hasRotation && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-7 px-3 text-xs gap-1.5 text-amber-700 border-amber-200 bg-amber-50/50 hover:bg-amber-100 rounded-lg transition-colors"
-                  onClick={() => window.dispatchEvent(new CustomEvent("pdf-autocrop"))}
-                  disabled={isProcessing}
-                >
-                  <Crop className="h-3 w-3" />
-                  Обрезать края
-                </Button>
-              )}
-              <div className="text-[10px] text-slate-400 font-medium hidden md:block">
-                T — текст &middot; E — ластик &middot; I — пипетка &middot; S — выделить &middot; V — вставить &middot; ←→ — переместить фрагмент
-              </div>
-            </div>
-          )}
+          {pdfFile && <StatusBar />}
         </div>
 
         {/* Resizable divider */}
@@ -2183,17 +2359,17 @@ export default function HomePage() {
 
         {/* Secondary PDF panel */}
         {showSecondary && pdfFile && (
-          <div className="flex flex-col bg-white shrink-0" style={{ width: secondaryPanelWidth }}>
+          <div className="flex flex-col bg-slate-50 shrink-0" style={{ width: secondaryPanelWidth }}>
             <div className="flex items-center justify-between px-3 py-2 border-b border-slate-200/60 bg-gradient-to-r from-violet-50/50 to-white">
               <div className="flex items-center gap-2">
                 <div className="h-5 w-5 rounded-md bg-violet-100 flex items-center justify-center">
                   <span className="text-[9px] font-bold text-violet-600">SRC</span>
                 </div>
                 <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                  Источник
+                  {t("Источник")}
                 </span>
                 <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
-                  {store.secondaryFileName}
+                  {secondaryFileName}
                 </span>
               </div>
               <div className="flex items-center gap-1">
@@ -2203,7 +2379,7 @@ export default function HomePage() {
                   className="h-6 w-6 rounded-md text-violet-500 hover:bg-violet-100"
                   onClick={() => window.dispatchEvent(new CustomEvent("pdf-save-secondary"))}
                   disabled={isProcessing}
-                  title="Сохранить второй PDF"
+                  title={t("Сохранить PDF (источник)")}
                 >
                   <Save className="h-3 w-3" />
                 </Button>
@@ -2211,7 +2387,7 @@ export default function HomePage() {
                   variant="ghost"
                   size="icon"
                   className="h-6 w-6 rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                  onClick={() => store.setSecondaryCurrentPage(Math.max(1, secondaryCurrentPage - 1))}
+                  onClick={() => setSecondaryCurrentPage(Math.max(1, secondaryCurrentPage - 1))}
                   disabled={secondaryCurrentPage <= 1}
                 >
                   <ChevronLeft className="h-3 w-3" />
@@ -2221,7 +2397,7 @@ export default function HomePage() {
                   variant="ghost"
                   size="icon"
                   className="h-6 w-6 rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                  onClick={() => store.setSecondaryCurrentPage(Math.min(secondaryTotalPages, secondaryCurrentPage + 1))}
+                  onClick={() => setSecondaryCurrentPage(Math.min(secondaryTotalPages, secondaryCurrentPage + 1))}
                   disabled={secondaryCurrentPage >= secondaryTotalPages}
                 >
                   <ChevronRight className="h-3 w-3" />
@@ -2230,7 +2406,7 @@ export default function HomePage() {
                   variant="ghost"
                   size="icon"
                   className="h-6 w-6 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                  onClick={store.closeSecondaryPdf}
+                  onClick={closeSecondaryPdf}
                 >
                   <X className="h-3 w-3" />
                 </Button>
@@ -2251,22 +2427,31 @@ export default function HomePage() {
       {/* Диалог «Сохранить как» — спрашивает имя/место перед сохранением и экспортом */}
       <SaveAsDialog />
 
+      {/* П.26: палитра команд (Ctrl+K) */}
+      <CommandPalette />
+
+      {/* П.37: окно горячих клавиш с поиском */}
+      <ShortcutsDialog />
+
+      {/* П.18: окно метрик памяти (меню «Справка» в Electron) */}
+      <MemoryMetricsDialog open={memoryDialogOpen} onClose={() => setMemoryDialogOpen(false)} />
+
       {/* Предпросмотр печати — внутри приложения, без новых окон. Все страницы сразу. */}
       <Dialog open={!!printPreviewPages || printPreviewBusy} onOpenChange={(o) => { if (!o && !printPreviewBusy) setPrintPreviewPages(null); }}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>
-              Предпросмотр печати — {printPreviewPages ? `${printPreviewPages.length} ${printPreviewPages.length === 1 ? "страница" : "стр."}` : "подготовка..."}
+              {t("Предпросмотр печати")} — {printPreviewPages ? `${printPreviewPages.length} ${printPreviewPages.length === 1 ? "страница" : "стр."}` : "подготовка..."}
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Просмотр страниц перед печатью. Нажмите «Печать» для отправки на принтер.
+              Просмотр страниц перед печатью.
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[58vh] overflow-y-auto rounded-lg bg-slate-100 p-4 flex flex-col items-center gap-4">
+          <div className="max-h-[58vh] overflow-y-auto rounded-lg bg-slate-100 p-4 flex flex-col items-center gap-4 ed-fade-in">
             {printPreviewBusy ? (
               <div className="flex flex-col items-center gap-3 py-12">
                 <div className="h-10 w-10 rounded-full border-4 border-emerald-200 border-t-emerald-500 animate-spin" />
-                <p className="text-sm font-medium text-slate-600">Рендер страниц... {printPreviewProgress}%</p>
+                <p className="text-sm font-medium text-slate-600">{t("Рендер страниц...")} {printPreviewProgress}%</p>
               </div>
             ) : (
               printPreviewPages?.map((url, i) => (
@@ -2311,7 +2496,7 @@ export default function HomePage() {
                 setTimeout(() => { iframe.remove(); }, 120000);
               }}
             >
-              <Printer className="h-4 w-4 mr-1" /> Печать всех страниц
+              <Printer className="h-4 w-4 mr-1" /> {t("Печать всех страниц")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2320,13 +2505,13 @@ export default function HomePage() {
       {/* Processing overlay */}
       {isProcessing && (
         <div className="fixed inset-0 bg-black/10 backdrop-blur-[2px] z-50 flex items-center justify-center">
-          <div className="bg-white rounded-2xl shadow-2xl p-8 flex flex-col items-center gap-4 border border-slate-200/50">
+          <div className="bg-slate-50 rounded-2xl shadow-2xl p-8 flex flex-col items-center gap-4 border border-slate-200/50">
             <div className="relative">
               <div className="h-12 w-12 rounded-full border-4 border-emerald-200 border-t-emerald-500 animate-spin" />
             </div>
             <div className="text-center">
-              <p className="text-sm font-semibold text-slate-700">Обработка PDF</p>
-              <p className="text-xs text-slate-400 mt-0.5">Пожалуйста, подождите...</p>
+              <p className="text-sm font-semibold text-slate-700">{t("Обработка PDF")}</p>
+              <p className="text-xs text-slate-400 mt-0.5">{t("Пожалуйста, подождите...")}</p>
             </div>
           </div>
         </div>
