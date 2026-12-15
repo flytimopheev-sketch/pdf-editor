@@ -1,5 +1,6 @@
-const { app, BrowserWindow, Menu, dialog } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
 const path = require("path");
+const fs = require("fs");
 const { spawn } = require("child_process");
 const net = require("net");
 
@@ -35,9 +36,12 @@ function getFreePort() {
 
 /** OCR-сервис (распознавание сканов для поиска).
  *  Запускается через ELECTRON_RUN_AS_NODE — отдельный node/bun не нужен.
- *  Слушает только 127.0.0.1 — сервис недоступен из сети. */
+ *  Слушает только 127.0.0.1 — сервис недоступен из сети.
+ *  Сам процесс лёгкий; tesseract-воркер создаётся по первому запросу
+ *  и выгружается после простоя (см. node-server.cjs). */
 function startOcrService() {
   return new Promise((resolve) => {
+    if (ocrProcess) return resolve(); // уже запущен (ensure-ocr)
     const nodeExe = process.execPath;
     const ocrScript = path.join(APP_DIR, "app", "ocr-service.js");
     try {
@@ -54,6 +58,9 @@ function startOcrService() {
       ocrProcess.on("error", (err) =>
         console.error("[main] OCR-сервис не запустился:", err)
       );
+      ocrProcess.on("exit", () => {
+        ocrProcess = null;
+      });
     } catch (err) {
       console.error("[main] Ошибка запуска OCR-сервиса:", err);
     }
@@ -136,19 +143,31 @@ function createWindow() {
 
   // ── «Сохранить перед закрытием»: при выходе с несохранёнными изменениями
   // спрашиваем пользователя. Рендерер отдаёт состояние через window.__pdfEditor.
+  // Флаг closing защищает от повторного диалога/таймера, если close
+  // срабатывает несколько раз до завершения обработки.
   let forceClose = false;
-  mainWindow.on("close", (event) => {
-    if (forceClose) return;
-    event.preventDefault();
+  let closing = false;
+  let savePollTimer = null;
 
-    mainWindow.webContents
-      .executeJavaScript(
-        `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
-        true
-      )
+  mainWindow.on("close", (event) => {
+    if (forceClose) return; // разрешённое закрытие
+    event.preventDefault();
+    if (closing) return;    // диалог сохранения уже идёт — игнорируем повтор
+    closing = true;
+
+    const askUnsaved = () =>
+      mainWindow && !mainWindow.isDestroyed()
+        ? mainWindow.webContents.executeJavaScript(
+            `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
+            true
+          )
+        : Promise.resolve(false);
+
+    askUnsaved()
       .then(async (unsaved) => {
         if (!unsaved) {
           forceClose = true;
+          closing = false;
           mainWindow.close();
           return;
         }
@@ -164,6 +183,7 @@ function createWindow() {
         });
         if (response === 1) {
           forceClose = true;
+          closing = false;
           mainWindow.close();
         } else if (response === 0) {
           // Запускаем сохранение (диалог «Сохранить как» внутри приложения).
@@ -173,8 +193,13 @@ function createWindow() {
             true
           );
           let tries = 0;
-          const timer = setInterval(() => {
+          savePollTimer = setInterval(() => {
             tries++;
+            if (!mainWindow || mainWindow.isDestroyed()) {
+              if (savePollTimer) clearInterval(savePollTimer);
+              savePollTimer = null;
+              return;
+            }
             mainWindow.webContents
               .executeJavaScript(
                 `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
@@ -182,21 +207,32 @@ function createWindow() {
               )
               .then((stillUnsaved) => {
                 if (!stillUnsaved) {
-                  clearInterval(timer);
+                  if (savePollTimer) clearInterval(savePollTimer);
+                  savePollTimer = null;
                   forceClose = true;
+                  closing = false;
                   mainWindow.close();
                 } else if (tries > 600) {
-                  clearInterval(timer); // ~5 минут — не закрываем, пользователь думает
+                  if (savePollTimer) clearInterval(savePollTimer);
+                  savePollTimer = null;
+                  closing = false; // ~5 минут — не закрываем, пользователь думает
                 }
               })
-              .catch(() => clearInterval(timer));
+              .catch(() => {
+                if (savePollTimer) clearInterval(savePollTimer);
+                savePollTimer = null;
+                closing = false;
+              });
           }, 500);
+        } else {
+          // Отмена — снова разрешаем закрытие (следующий close начнёт заново)
+          closing = false;
         }
-        // response === 2 (Отмена) — остаёмся открытыми
       })
       .catch(() => {
         // Рендерер недоступен — закрываем без вопросов
         forceClose = true;
+        closing = false;
         try {
           mainWindow.close();
         } catch {}
@@ -204,63 +240,118 @@ function createWindow() {
   });
 
   mainWindow.on("closed", () => {
+    if (savePollTimer) {
+      clearInterval(savePollTimer);
+      savePollTimer = null;
+    }
     mainWindow = null;
   });
 }
 
+// ── Открытие PDF-файлов: диалог, argv (двойной клик по файлу) и недавние ──
+
+let pendingOpenPath = null;
+
+function openPdfFromPath(filePath) {
+  pendingOpenPath = null; // файл забран — таймер открытия больше не нужен
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return;
+    const data = fs.readFileSync(filePath);
+    app.addRecentDocument(filePath); // GTK «Недавние документы»
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+      mainWindow.webContents.send(
+        "open-pdf-file",
+        path.basename(filePath),
+        new Uint8Array(data)
+      );
+    } else {
+      pendingOpenPath = filePath; // окно ещё не готово — отдаст consume-pending-file
+    }
+  } catch (err) {
+    dialog.showErrorBox(
+      "Редактор PDF",
+      `Не удалось открыть файл:\n${filePath}\n\n${err.message}`
+    );
+  }
+}
+
+async function openPdfViaDialog() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: "Открыть PDF",
+    filters: [{ name: "PDF-документы", extensions: ["pdf"] }],
+    properties: ["openFile"],
+  });
+  if (canceled || !filePaths[0]) return;
+  openPdfFromPath(filePaths[0]);
+}
+
+/** PDF-файл в аргументах запуска (associация .pdf: Exec ... %f) */
+function argvPdfPath(argv) {
+  for (let i = argv.length - 1; i >= 0; i--) {
+    const a = argv[i];
+    if (a && typeof a === "string" && a.toLowerCase().endsWith(".pdf") && !a.startsWith("-")) {
+      try {
+        if (fs.existsSync(a)) return a;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+// Меню приложения → рендерер через IPC (без executeJavaScript-хаков)
+ipcMain.handle("ensure-ocr", async () => {
+  await startOcrService();
+  return true;
+});
+
+// Рендерер забирает файл, переданный при запуске (раньше загрузки обработчика)
+ipcMain.handle("consume-pending-file", () => {
+  const p = pendingOpenPath;
+  pendingOpenPath = null;
+  if (!p || !fs.existsSync(p)) return null;
+  try {
+    const data = fs.readFileSync(p);
+    app.addRecentDocument(p);
+    return { name: path.basename(p), data: new Uint8Array(data) };
+  } catch {
+    return null;
+  }
+});
+
 function createMenu() {
+  const send = (action) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("menu-action", action);
+    }
+  };
   const template = [
     {
       label: "Файл",
       submenu: [
         {
-          label: "Открыть PDF",
+          label: "Открыть PDF…",
           accelerator: "CmdOrCtrl+O",
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.executeJavaScript(
-                `document.querySelectorAll('input[type=file]')[0]?.click()`,
-                true
-              );
-            }
-          },
+          click: () => openPdfViaDialog(),
         },
         {
           label: "Добавить PDF (склеить)",
           accelerator: "CmdOrCtrl+Shift+O",
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.executeJavaScript(
-                `window.dispatchEvent(new CustomEvent('pdf-append'))`,
-                true
-              );
-            }
-          },
+          click: () => send("append"),
         },
         { type: "separator" },
         {
           label: "Сохранить",
           accelerator: "CmdOrCtrl+S",
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.executeJavaScript(
-                `window.dispatchEvent(new CustomEvent('pdf-save'))`,
-                true
-              );
-            }
-          },
+          click: () => send("save"),
         },
         {
           label: "Закрыть документ",
           accelerator: "CmdOrCtrl+W",
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.executeJavaScript(
-                `window.dispatchEvent(new CustomEvent('pdf-close-document'))`,
-                true
-              );
-            }
-          },
+          click: () => send("close-document"),
         },
         { type: "separator" },
         { role: "quit", label: "Выход" },
@@ -294,14 +385,7 @@ function createMenu() {
       submenu: [
         {
           label: "О программе",
-          click: () => {
-            if (mainWindow) {
-              mainWindow.webContents.executeJavaScript(
-                `document.querySelector('button[aria-label="О программе"]')?.click()`,
-                true
-              );
-            }
-          },
+          click: () => send("about"),
         },
       ],
     },
@@ -320,19 +404,34 @@ app.whenReady().then(async () => {
     await runServer();
     createMenu();
     createWindow();
+    // Открытие файла из аргументов запуска (двойной клик по .pdf, xdg-open).
+    // Рендерер может смонтироваться дольше — оставляем путь как pending:
+    // страница сама заберёт его через consume-pending-file после старта.
+    const argPath = argvPdfPath(process.argv);
+    if (argPath) {
+      pendingOpenPath = argPath;
+      setTimeout(() => {
+        if (pendingOpenPath) {
+          const p = pendingOpenPath;
+          openPdfFromPath(p);
+        }
+      }, 1500);
+    }
   } catch (err) {
     console.error("Failed to start:", err);
     app.quit();
   }
 });
 
-// Повторный запуск приложения → фокус на существующее окно
-app.on("second-instance", () => {
+// Повторный запуск приложения → фокус на существующее окно + открытие файла
+app.on("second-instance", (_event, argv) => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
   }
+  const argPath = argvPdfPath(argv);
+  if (argPath) openPdfFromPath(argPath);
 });
 
 app.on("window-all-closed", () => {

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Монохромная symbolic-иконка «Редактор PDF» для панели задач GNOME.
+       Упрощённая версия логотипа: стопка листов бумаги (концепция «слоёв»). -->
+  <g fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" stroke-linecap="round">
+    <!-- задние листы -->
+    <path d="M4 6 H11 V13 H4 Z" opacity="0.45" />
+    <path d="M6 4 H13 V11" opacity="0.45" />
+    <!-- передний лист с загнутым уголком -->
+    <path d="M3 5 H8.5 L11 7.5 V13.5 H3 Z" fill="currentColor" stroke="none" />
+    <path d="M8.5 5 V7.5 H11" fill="#ffffff" stroke="none" opacity="0.4" />
+  </g>
+</svg>

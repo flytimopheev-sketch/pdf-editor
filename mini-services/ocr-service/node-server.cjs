@@ -19,9 +19,32 @@ const PORT = Number(process.env.OCR_PORT || 3011);
 const LANG_DIR = process.env.OCR_LANG_DIR ||
   path.resolve(__dirname, "ocr-data");
 
+// Ленивый OCR: tesseract-воркер (WASM + модели — сотни МБ) создаётся по
+// первому запросу и выгружается после простоя — в ждущем режиме приложение
+// не держит память распознавания.
+const WORKER_IDLE_MS = 10 * 60 * 1000; // 10 минут
+
 let workerPromise = null;
+let idleTimer = null;
+
+function armIdleTimer() {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    const p = workerPromise;
+    workerPromise = null;
+    if (p) {
+      p.then((w) => w.terminate())
+        .then(() => console.log("[ocr-service] tesseract-воркер выгружен после простоя"))
+        .catch(() => {});
+    }
+  }, WORKER_IDLE_MS);
+  // Таймер не должен мешать завершению процесса
+  if (idleTimer.unref) idleTimer.unref();
+}
 
 function getWorker() {
+  armIdleTimer();
   if (!workerPromise) {
     // tesseract.js лежит в app/node_modules — разрешается автоматически
     const { createWorker } = require("tesseract.js");
@@ -36,6 +59,7 @@ function getWorker() {
 }
 
 async function recognizeDataUrl(dataUrl) {
+  armIdleTimer();
   const worker = await getWorker();
   const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, "");
   const bytes = Buffer.from(base64, "base64");
@@ -138,9 +162,7 @@ if (!fs.existsSync(path.join(LANG_DIR, "rus.traineddata"))) {
 }
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`[ocr-service] запущен на порту ${PORT}, языки: rus+eng, модели: ${LANG_DIR}`);
-  // Прогрев tesseract до первого запроса
-  getWorker()
-    .then(() => console.log("[ocr-service] tesseract-воркер готов"))
-    .catch((e) => console.error("[ocr-service] ошибка инициализации tesseract:", e));
+  console.log(
+    `[ocr-service] запущен на порту ${PORT}, языки: rus+eng, модели: ${LANG_DIR} (воркер — по первому запросу)`
+  );
 });

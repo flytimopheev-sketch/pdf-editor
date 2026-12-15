@@ -1,5 +1,5 @@
 Name:           pdf-editor
-Version:        %{?version}%{!?version:2.0.6}
+Version:        %{?version}%{!?version:2.0.7}
 Release:        1%{?dist}
 Summary:        Редактор PDF — редактор PDF-документов для РЕД ОС
 License:        MIT
@@ -39,6 +39,12 @@ done
 # Фолбэк для окружений, читающих только pixmaps
 mkdir -p %{buildroot}/usr/share/pixmaps
 install -m 644 icons/pdf-editor-256.png %{buildroot}/usr/share/pixmaps/pdf-editor.png
+# Монохромная symbolic-иконка для панели задач GNOME
+if [ -f icons/pdf-editor-symbolic.svg ]; then
+  mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+  install -m 644 icons/pdf-editor-symbolic.svg \
+    %{buildroot}/usr/share/icons/hicolor/scalable/apps/pdf-editor-symbolic.svg
+fi
 
 # Ярлык в меню приложений
 mkdir -p %{buildroot}/usr/share/applications
@@ -47,11 +53,12 @@ cat > %{buildroot}/usr/share/applications/pdf-editor.desktop << 'EOF'
 Name=Редактор PDF
 GenericName=Редактор PDF-документов
 Comment=Редактирование PDF: слои, текст, подписи, OCR
-Exec=/opt/pdf-editor/run.sh
+Exec=/opt/pdf-editor/run.sh %f
 Icon=pdf-editor
 Terminal=false
 Type=Application
 Categories=Office;Graphics;Viewer;
+MimeType=application/pdf;
 StartupNotify=true
 StartupWMClass=pdf-editor
 EOF
@@ -64,6 +71,8 @@ gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || :
 /opt/pdf-editor
 /usr/share/applications/pdf-editor.desktop
 /usr/share/icons/hicolor/*/apps/pdf-editor.png
+/usr/share/icons/hicolor/scalable/apps/pdf-editor-symbolic.svg
 /usr/share/pixmaps/pdf-editor.png
 # SUID-помощник Chrome sandbox обязателен для Electron
+%exclude /opt/pdf-editor/electron/electron/chrome-sandbox
 %attr(4755,root,root) /opt/pdf-editor/electron/electron/chrome-sandbox

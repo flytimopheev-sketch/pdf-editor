@@ -1,0 +1,29 @@
+name: "Предложение по функции"
+description: "Идея новой возможности или улучшения"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Задача"
+      description: "Какую задачу вы хотите решить? Как сейчас приходится обходиться?"
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: "Предлагаемое решение"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: "Кому это нужно"
+      options:
+        - "Личное использование"
+        - "Госсектор / РЕД ОС"
+        - "Всем"
+    validations:
+      required: true

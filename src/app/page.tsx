@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useCallback, useState } from "react";
 import { PDFDocument, rgb, StandardFonts, degrees } from "pdf-lib";
 import { usePdfEditorStore, type PlacedFragment, type EraserStroke, type DrawingStroke, type TextAnnotation, type MarkAnnotation, type StickyNote, type PageAdjustment, type OcrWordItem } from "@/lib/pdf-store";
 import { ocrPage } from "@/lib/ocr-client";
+import { toast } from "@/hooks/use-toast";
 import { Toolbar } from "@/components/pdf-editor/toolbar";
 import { CanvasViewer } from "@/components/pdf-editor/canvas-viewer";
 import { ThumbnailSidebar } from "@/components/pdf-editor/thumbnail-sidebar";
@@ -1374,32 +1375,33 @@ async function buildWordBlob(): Promise<Blob> {
   }
 }
 
-/** Экспорт текста (постранично) в Excel .xlsx.
+/** Экспорт текста (постранично) в Excel .xlsx (exceljs — без уязвимостей CVE xlsx@0.18).
  *  Если страницы выделены — экспортируются только они. Для сканов используется OCR. */
 async function buildExcelBlob(): Promise<Blob> {
   const s = usePdfEditorStore.getState();
   const { pdfJsDoc } = s;
   if (!pdfJsDoc) throw new Error("Документ не открыт");
   try {
-    const XLSX = await import("xlsx");
-    const wb = XLSX.utils.book_new();
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    wb.creator = "Редактор PDF";
     const { pages } = getExportPages(s);
 
     for (const i of pages) {
       const lineTexts = await getPageTextLinesOrdered(pdfJsDoc, i);
 
-      const rows: string[][] = [[`Страница ${i}`], [""]];
+      const ws = wb.addWorksheet(`Стр ${i}`.slice(0, 31));
+      ws.addRow([`Страница ${i}`]);
+      ws.addRow([""]);
       for (const text of lineTexts) {
-        rows.push([text]);
+        ws.addRow([text]);
       }
-
-      const ws = XLSX.utils.aoa_to_sheet(rows);
-      const safeName = `Стр ${i}`.slice(0, 31);
-      XLSX.utils.book_append_sheet(wb, ws, safeName);
+      // Читаемая ширина колонки
+      ws.columns = [{ width: 100 }];
     }
 
-    const wbout = XLSX.write(wb, { bookType: "xlsx", type: "array" });
-    return new Blob([wbout as unknown as BlobPart], {
+    const buf = await wb.xlsx.writeBuffer();
+    return new Blob([buf as unknown as BlobPart], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
   } catch (err) {
@@ -1712,6 +1714,126 @@ export default function HomePage() {
     };
     return () => {
       delete (window as unknown as { __pdfEditor?: unknown }).__pdfEditor;
+    };
+  }, []);
+
+  // ── IPC-мост с main-процессом Electron: меню, открытие файлов (диалог/argv/недавние)
+  useEffect(() => {
+    const api = (window as unknown as {
+      electronAPI?: {
+        isElectron?: boolean;
+        onMenuAction?: (cb: (action: string) => void) => () => void;
+        onOpenPdfFile?: (cb: (name: string, data: Uint8Array) => void) => () => void;
+        consumePendingFile?: () => Promise<{ name: string; data: Uint8Array } | null>;
+      };
+    }).electronAPI;
+    if (!api?.isElectron) return;
+
+    const openFromBytes = (name: string, data: Uint8Array) => {
+      try {
+        const buffer = data.slice().buffer as ArrayBuffer;
+        usePdfEditorStore
+          .getState()
+          .loadPdf(buffer, name || "документ.pdf")
+          .then(() => toast({ title: "Документ открыт", description: name }));
+      } catch (err) {
+        toast({
+          variant: "destructive",
+          title: "Не удалось открыть файл",
+          description: String(err),
+        });
+      }
+    };
+
+    const offMenu = api.onMenuAction?.((action: string) => {
+      switch (action) {
+        case "save":
+          window.dispatchEvent(new CustomEvent("pdf-save"));
+          break;
+        case "append":
+          window.dispatchEvent(new CustomEvent("pdf-append"));
+          break;
+        case "close-document":
+          window.dispatchEvent(new CustomEvent("pdf-close-document"));
+          break;
+        case "about":
+          document
+            .querySelector('button[aria-label="О программе"]')
+            ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          break;
+      }
+    });
+
+    const offOpen = api.onOpenPdfFile?.((name: string, data: Uint8Array) =>
+      openFromBytes(name, data)
+    );
+
+    // Файл, переданный при запуске приложения (argv / двойной клик по .pdf)
+    api.consumePendingFile?.().then((pending) => {
+      if (pending?.data) openFromBytes(pending.name, pending.data);
+    });
+
+    return () => {
+      offMenu?.();
+      offOpen?.();
+    };
+  }, []);
+
+  // ── Перетаскивание PDF-файлов на окно: без документа — открыть,
+  // с открытым документом — приклеить в конец (склейка)
+  useEffect(() => {
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files || []);
+      const pdfs = files.filter(
+        (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
+      );
+      if (pdfs.length === 0) return;
+      const st = usePdfEditorStore.getState();
+      if (st.pdfFile) {
+        st.appendPdfFiles(pdfs).then((added) => {
+          if (added > 0) {
+            toast({
+              title: "PDF добавлены в документ",
+              description: `Склеено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
+            });
+          }
+        });
+      } else {
+        const first = pdfs[0];
+        first
+          .arrayBuffer()
+          .then(async (buffer) => {
+            await usePdfEditorStore.getState().loadPdf(buffer, first.name);
+            if (pdfs.length > 1) {
+              const added = await usePdfEditorStore
+                .getState()
+                .appendPdfFiles(pdfs.slice(1));
+              if (added > 0) {
+                toast({
+                  title: "Документы объединены",
+                  description: `Добавлено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
+                });
+              }
+            }
+          })
+          .catch((err) => {
+            toast({
+              variant: "destructive",
+              title: "Не удалось открыть файл",
+              description: String(err),
+            });
+          });
+      }
+    };
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
     };
   }, []);
 

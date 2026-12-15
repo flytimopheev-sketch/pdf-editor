@@ -1,5 +1,7 @@
 /** Centralized error handling for PDF Editor */
 
+import { toast } from "@/hooks/use-toast";
+
 export type ErrorSeverity = 'info' | 'warning' | 'error';
 
 interface ErrorContext {
@@ -31,7 +33,7 @@ function matchErrorMessage(error: unknown): string | null {
 /** 
  * Handle errors consistently across the app.
  * - Logs to console with structured format
- * - Shows user-friendly alert (unless silent)
+ * - Shows user-friendly toast (не блокирует UI, в отличие от alert)
  * - Returns true if error was handled
  */
 export function handleError(ctx: ErrorContext): void {
@@ -51,13 +53,30 @@ export function handleError(ctx: ErrorContext): void {
   // Try to match a known error pattern
   const friendlyMessage = matchErrorMessage(error);
   if (friendlyMessage) {
-    alert(friendlyMessage);
+    showNonBlocking(severity, friendlyMessage);
     return;
   }
 
   // Generic fallback
   const label = { info: '', warning: 'Внимание: ', error: 'Ошибка: ' }[severity];
-  alert(`${label}${action}\n\n${errorStr.length > 200 ? errorStr.slice(0, 200) + '...' : errorStr}`);
+  const message = `${label}${action}`;
+  showNonBlocking(
+    severity,
+    message,
+    errorStr.length > 200 ? errorStr.slice(0, 200) + '…' : errorStr
+  );
+}
+
+function showNonBlocking(severity: ErrorSeverity, title: string, description?: string): void {
+  try {
+    toast({
+      variant: severity === 'error' ? 'destructive' : 'default',
+      title,
+      description,
+    });
+  } catch {
+    console.error(title, description);
+  }
 }
 
 /** Wrap an async function with centralized error handling */

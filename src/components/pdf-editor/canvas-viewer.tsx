@@ -59,43 +59,89 @@ function sanitizePastedText(raw: string): string {
  * штрихом кисти. Берёт снимок «под штрихом» (страница + уже нарисованные слои),
  * блюрит его и накладывает через маску формы штриха — идемпотентно при
  * перерисовке слоёв с нуля.
+ *
+ * Оптимизация: scratch-канвасы переиспользуются, а результат блюра кэшируется
+ * на время рисования ОДНОГО штриха (при рисовании «низ» не меняется — меняется
+ * только маска). Раньше на каждый mousemove создавались 3 полных канваса
+ * + дорогой blur-проход.
  */
+let scratchSnap: HTMLCanvasElement | null = null;
+let scratchMask: HTMLCanvasElement | null = null;
+let scratchOut: HTMLCanvasElement | null = null;
+let smoothBlurCache: {
+  key: string;
+  w: number;
+  h: number;
+  radius: number;
+  canvas: HTMLCanvasElement;
+} | null = null;
+
+function getScratchCanvas(ref: HTMLCanvasElement | null, w: number, h: number): HTMLCanvasElement | null {
+  if (!ref) return null;
+  if (ref.width !== w || ref.height !== h) {
+    ref.width = w;
+    ref.height = h;
+  }
+  return ref;
+}
+
+/** Сбросить кэш блюра (например, при смене документа/страницы) */
+export function resetSmoothBrushCache(): void {
+  smoothBlurCache = null;
+}
+
 function drawSmoothStrokeLive(
   overlayCtx: CanvasRenderingContext2D,
   bgCanvas: HTMLCanvasElement | null,
   overlayCanvas: HTMLCanvasElement | null,
   points: Array<{ x: number; y: number }>,
   width: number,
-  scale: number
+  scale: number,
+  cacheKey?: string
 ) {
   if (!overlayCanvas || points.length < 2) return;
-
-  // 1. Снимок «под штрихом»: страница + предыдущие слои overlay
-  const snap = document.createElement("canvas");
-  snap.width = overlayCanvas.width;
-  snap.height = overlayCanvas.height;
-  const sctx = snap.getContext("2d");
-  if (!sctx) return;
-  if (bgCanvas) sctx.drawImage(bgCanvas, 0, 0);
-  sctx.drawImage(overlayCanvas, 0, 0);
-
-  // 2. Размытие снимка (радиус зависит от толщины кисти)
-  const blur = document.createElement("canvas");
-  blur.width = snap.width;
-  blur.height = snap.height;
-  const bctx = blur.getContext("2d");
-  if (!bctx) return;
+  const w = overlayCanvas.width;
+  const h = overlayCanvas.height;
   const radius = Math.max(2, width * scale * 0.5);
-  bctx.filter = `blur(${radius}px)`;
-  bctx.drawImage(snap, 0, 0);
-  bctx.filter = "none";
 
-  // 3. Маска штриха — толстая линия по точкам
-  const mask = document.createElement("canvas");
-  mask.width = snap.width;
-  mask.height = snap.height;
-  const mctx = mask.getContext("2d");
-  if (!mctx) return;
+  // 1-2. Снимок «под штрихом» + блюр — кэшируется на время штриха
+  let blur: HTMLCanvasElement;
+  if (
+    cacheKey &&
+    smoothBlurCache &&
+    smoothBlurCache.key === cacheKey &&
+    smoothBlurCache.w === w &&
+    smoothBlurCache.h === h &&
+    smoothBlurCache.radius === radius
+  ) {
+    blur = smoothBlurCache.canvas;
+  } else {
+    const snap = getScratchCanvas(scratchSnap || (scratchSnap = document.createElement("canvas")), w, h);
+    const sctx = snap?.getContext("2d");
+    if (!snap || !sctx) return;
+    sctx.clearRect(0, 0, w, h);
+    if (bgCanvas) sctx.drawImage(bgCanvas, 0, 0);
+    sctx.drawImage(overlayCanvas, 0, 0);
+
+    blur = document.createElement("canvas");
+    blur.width = w;
+    blur.height = h;
+    const bctx = blur.getContext("2d");
+    if (!bctx) return;
+    bctx.filter = `blur(${radius}px)`;
+    bctx.drawImage(snap, 0, 0);
+    bctx.filter = "none";
+
+    if (cacheKey) {
+      smoothBlurCache = { key: cacheKey, w, h, radius, canvas: blur };
+    }
+  }
+
+  // 3. Маска штриха — толстая линия по точкам (scratch-канвас)
+  const mask = getScratchCanvas(scratchMask || (scratchMask = document.createElement("canvas")), w, h);
+  const mctx = mask?.getContext("2d");
+  if (!mask || !mctx) return;
+  mctx.clearRect(0, 0, w, h);
   mctx.strokeStyle = "#ffffff";
   mctx.lineWidth = width * scale;
   mctx.lineCap = "round";
@@ -107,11 +153,17 @@ function drawSmoothStrokeLive(
   }
   mctx.stroke();
 
-  // 4. Блюр ∩ маска → на overlay
-  bctx.globalCompositeOperation = "destination-in";
-  bctx.drawImage(mask, 0, 0);
-  bctx.globalCompositeOperation = "source-over";
-  overlayCtx.drawImage(blur, 0, 0);
+  // 4. Блюр ∩ маска → на overlay (кэшированный блюр не мутируем —
+  //    собираем в отдельный scratch-канвас)
+  const out = getScratchCanvas(scratchOut || (scratchOut = document.createElement("canvas")), w, h);
+  const octx = out?.getContext("2d");
+  if (!out || !octx) return;
+  octx.clearRect(0, 0, w, h);
+  octx.drawImage(blur, 0, 0);
+  octx.globalCompositeOperation = "destination-in";
+  octx.drawImage(mask, 0, 0);
+  octx.globalCompositeOperation = "source-over";
+  overlayCtx.drawImage(out, 0, 0);
 }
 
 export function CanvasViewer({ source }: CanvasViewerProps) {
@@ -584,7 +636,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // --- Current brush stroke being drawn (перо/осветление/затемнение/сглаживание) ---
     if (isPenDrawing && currentPenStroke.length >= 2) {
       if (brushToolKind === "smooth") {
-        drawSmoothStrokeLive(ctx, canvasRef.current, overlayCanvasRef.current, currentPenStroke, store.penWidth, scale);
+        // Ключ кэша блюра: пока штрих рисуется, «низ» (страница + завершённые
+        // слои) не меняется — блюр пересчитывать не нужно, обновляется только маска
+        const smoothCacheKey = `smooth|${source}|${currentPage}|${scale}|${overlayCanvas.width}|${overlayCanvas.height}|${myDrawingStrokes.length}|${myEraserStrokes.length}`;
+        drawSmoothStrokeLive(ctx, canvasRef.current, overlayCanvasRef.current, currentPenStroke, store.penWidth, scale, smoothCacheKey);
       } else {
         ctx.save();
         if (brushToolKind === "lighten" || brushToolKind === "darken") {

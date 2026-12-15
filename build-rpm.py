@@ -35,10 +35,18 @@ def main() -> int:
         print("Сначала выполните: bash build-electron.sh")
         return 1
 
-    if shutil.which("rpmbuild") is None:
+    RPMBUILD = shutil.which("rpmbuild")
+    if RPMBUILD is None:
+        # Переносной rpmtool (обёртка над локально извлечённым rpmbuild, без root)
+        for candidate in ("/tmp/rpmtool/rpmbuild.sh", "/tmp/rpm-toolchain/root/usr/bin/rpmbuild"):
+            if os.path.exists(candidate) and os.access(candidate, os.X_OK):
+                RPMBUILD = candidate
+                break
+    if RPMBUILD is None:
         print("ОШИБКА: rpmbuild не найден в PATH")
         print("В РЕД ОС: sudo dnf install rpm-build")
         return 1
+    print(f"rpmbuild: {RPMBUILD}")
 
     # Дерево сборки rpmbuild
     for sub in ("BUILD", "RPMS", "SRPMS", "SOURCES", "TMP", "BUILDROOT", "RPMDB"):
@@ -52,7 +60,7 @@ def main() -> int:
 
     print("[2/2] Сборка RPM (rpmbuild -bb) ...")
     cmd = [
-        "rpmbuild", "-bb",
+        RPMBUILD, "-bb",
         # Поддержка окружений без системного /usr/lib/rpm (rcfile из локального набора)
         "--rcfile", "/tmp/rpmtool/root/usr/lib/rpm/rpmrc",
         "--macros", "/tmp/rpmtool/root/usr/lib/rpm/macros",

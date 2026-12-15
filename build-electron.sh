@@ -17,6 +17,9 @@ echo "Версия из package.json: $VERSION"
 echo "[1/4] Building Next.js standalone..."
 (cd "$PROJECT_DIR" && /usr/local/bin/bun run build)
 
+# Вычищаем sourcemap'ы из production-сборки (п.18 ROADMAP)
+find "$PROJECT_DIR/.next/standalone" -name "*.map" -type f -delete 2>/dev/null || true
+
 echo "[2/4] Setting up Electron package..."
 rm -rf "$BUILD_DIR"
 mkdir -p "$PACKAGE_DIR/app"
@@ -26,6 +29,10 @@ mkdir -p "$PACKAGE_DIR/electron"
 cp -r "$PROJECT_DIR/.next/standalone/." "$PACKAGE_DIR/app/"
 cp -r "$PROJECT_DIR/.next/static" "$PACKAGE_DIR/app/.next/" 2>/dev/null || true
 cp -r "$PROJECT_DIR/public" "$PACKAGE_DIR/app/" 2>/dev/null || true
+
+# Дедупликация иконок (п.20 ROADMAP): hicolor-набор в app/public/icons
+# дублирует icons/ пакета — в рантайме он не нужен
+rm -rf "$PACKAGE_DIR/app/public/icons" 2>/dev/null || true
 
 # ── OCR-сервис (поиск по сканам) ───────────────────────────────────
 # Node-совместимый сервер → app/ocr-service.js (запускается из main.js через ELECTRON_RUN_AS_NODE)
@@ -46,6 +53,23 @@ for pkg in tesseract.js tesseract.js-core bmp-js idb-keyval is-electron is-url n
   fi
 done
 
+# ── tesseract.js-core: только нужные WASM-варианты (п.19 ROADMAP) ──
+# OEM=1 (LSTM) + SIMD для x86_64 + fallback без SIMD. Полные варианты
+# (не LSTM) не используются и весят несколько МБ.
+CORE_DIR="$PACKAGE_DIR/app/node_modules/tesseract.js-core"
+if [ -d "$CORE_DIR" ]; then
+  find "$CORE_DIR" -maxdepth 1 -type f \
+    ! -name "tesseract-core-simd-lstm.wasm.js" \
+    ! -name "tesseract-core-lstm.wasm.js" \
+    ! -name "package.json" \
+    -delete 2>/dev/null || true
+  echo "  tesseract.js-core: $(ls "$CORE_DIR" | tr '\n' ' ')"
+fi
+
+# Sourcemap'ы (п.18 ROADMAP): чистим весь app-каталог — .next/static копируется
+# после чистки standalone, а node_modules-пакеты (tesseract.js) кладут свои карты
+find "$PACKAGE_DIR/app" -name "*.map" -type f -delete 2>/dev/null || true
+
 # Copy Electron files
 cp "$PROJECT_DIR/electron/main.js" "$PACKAGE_DIR/electron/main.js"
 cp "$PROJECT_DIR/electron/preload.js" "$PACKAGE_DIR/electron/preload.js"
@@ -59,6 +83,15 @@ if [ -d "$ELECTRON_DIR" ]; then
 else
   echo "  ERROR: Electron not found in node_modules!"
   exit 1
+fi
+
+# ── Прореживание дистрибутива Electron (п.17 ROADMAP) ─────────────
+# Локали: только русский и английский (остальные ~50 локалей ≈ 15 МБ).
+# LICENSE-файлы сохраняем (требование лицензий Chromium/FFmpeg).
+LOCALES_DIR="$PACKAGE_DIR/electron/electron/locales"
+if [ -d "$LOCALES_DIR" ]; then
+  find "$LOCALES_DIR" -type f ! -name "ru.pak" ! -name "en-US.pak" ! -name "en-GB.pak" -delete
+  echo "  Локали Electron: $(ls "$LOCALES_DIR" | tr '\n' ' ')"
 fi
 
 # Find the Electron executable
@@ -82,13 +115,11 @@ ELECTRON="$APP_DIR/electron/electron/electron"
 MAIN_JS="$APP_DIR/electron/main.js"
 
 export NODE_ENV=production
-export PORT=3000
-export DATABASE_URL="${DATABASE_URL:-file:$HOME/.pdf-editor/custom.db}"
-mkdir -p "$(dirname "${DATABASE_URL#file:}")" 2>/dev/null
 
+# %f из .desktop: путь к PDF-файлу передаётся в приложение (открытие из файлового менеджера)
 # --class=pdf-editor → WM_CLASS окна совпадает с StartupWMClass в .desktop:
 # панель задач показывает красивую иконку приложения, а не системную заглушку
-exec "$ELECTRON" --class=pdf-editor "$MAIN_JS"
+exec "$ELECTRON" --class=pdf-editor "$MAIN_JS" "$@"
 LAUNCHER
 chmod +x "$PACKAGE_DIR/run.sh"
 
@@ -137,6 +168,11 @@ if [ -f "\$SCRIPT_DIR/icons/pdf-editor-256.png" ]; then
   mkdir -p /usr/share/pixmaps
   cp "\$SCRIPT_DIR/icons/pdf-editor-256.png" /usr/share/pixmaps/pdf-editor.png
 fi
+# Монохромная symbolic-иконка (панель задач GNOME, тёмные/светлые темы)
+if [ -f "\$SCRIPT_DIR/icons/pdf-editor-symbolic.svg" ]; then
+  mkdir -p /usr/share/icons/hicolor/scalable/apps
+  cp "\$SCRIPT_DIR/icons/pdf-editor-symbolic.svg" /usr/share/icons/hicolor/scalable/apps/pdf-editor-symbolic.svg
+fi
 
 echo "[3/3] Создание ярлыка в меню приложений..."
 mkdir -p /usr/share/applications
@@ -145,11 +181,12 @@ cat > /usr/share/applications/\$APP_NAME.desktop << EOF
 Name=Редактор PDF
 GenericName=Редактор PDF-документов
 Comment=Редактирование PDF: слои, текст, подписи, OCR
-Exec=\$APP_DIR/run.sh
+Exec=\$APP_DIR/run.sh %f
 Icon=pdf-editor
 Terminal=false
 Type=Application
 Categories=Office;Graphics;Viewer;
+MimeType=application/pdf;
 StartupNotify=true
 StartupWMClass=pdf-editor
 EOF
@@ -182,6 +219,7 @@ rm -f /usr/share/applications/pdf-editor.desktop
 for size in 16 24 32 48 64 128 256 512; do
   rm -f "/usr/share/icons/hicolor/${size}x${size}/apps/pdf-editor.png"
 done
+rm -f /usr/share/icons/hicolor/scalable/apps/pdf-editor-symbolic.svg
 rm -f /usr/share/pixmaps/pdf-editor.png
 rm -rf /opt/pdf-editor
 update-desktop-database /usr/share/applications 2>/dev/null || true
@@ -204,6 +242,10 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 # Пиксельная иконка окна/ярлыка (современный лого)
 cp "$PROJECT_DIR/public/app-icon-square.png" "$PACKAGE_DIR/icons/" 2>/dev/null || true
+# Монохромная symbolic-иконка для панели задач GNOME (≤32px, currentColor)
+if [ -f "$PROJECT_DIR/public/icons/pdf-editor-symbolic.svg" ]; then
+  cp "$PROJECT_DIR/public/icons/pdf-editor-symbolic.svg" "$PACKAGE_DIR/icons/pdf-editor-symbolic.svg"
+fi
 
 # Fix ownership/permissions for RPM reproducibility
 find "$PACKAGE_DIR" -type d -exec chmod 755 {} \;

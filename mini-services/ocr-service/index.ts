@@ -28,9 +28,29 @@ interface OcrWordBox {
   confidence: number;
 }
 
+// Ленивый OCR: воркер создаётся по первому запросу и выгружается после простоя
+const WORKER_IDLE_MS = 10 * 60 * 1000; // 10 минут
+
 let workerPromise: Promise<Worker> | null = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function armIdleTimer(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    const p = workerPromise;
+    workerPromise = null;
+    if (p) {
+      p.then((w) => w.terminate())
+        .then(() => console.log("[ocr-service] tesseract-воркер выгружен после простоя"))
+        .catch(() => {});
+    }
+  }, WORKER_IDLE_MS);
+  idleTimer.unref?.();
+}
 
 function getWorker(): Promise<Worker> {
+  armIdleTimer();
   if (!workerPromise) {
     workerPromise = createWorker(["rus", "eng"], 1, {
       langPath: LANG_DIR,
@@ -42,14 +62,7 @@ function getWorker(): Promise<Worker> {
   return workerPromise;
 }
 
-// Воркер создаётся сразу при старте — до Bun.serve,
-// чтобы tesseract.js инициализировался в «чистом» контексте
-const warmup = getWorker()
-  .then(() => console.log("[ocr-service] tesseract-воркер готов"))
-  .catch((e) => console.error("[ocr-service] ошибка инициализации tesseract:", e));
-
 async function recognizeDataUrl(dataUrl: string): Promise<{ words: OcrWordBox[]; text: string }> {
-  await warmup;
   const worker = await getWorker();
   const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, "");
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));

@@ -7,6 +7,9 @@ const nextConfig: NextConfig = {
   },
   reactStrictMode: false,
   turbopack: {},
+  // Production-сборка без браузерных sourcemap'ов (меньше размер пакета).
+  // Серверные карты в standalone всё равно вычищаются на этапе build.
+  productionBrowserSourceMaps: false,
 };
 
 export default nextConfig;

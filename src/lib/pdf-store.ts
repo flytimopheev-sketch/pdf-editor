@@ -1,6 +1,29 @@
 import { create } from "zustand";
 import { uint8ArrayToBase64, base64ToUint8Array } from "./pdf-utils";
 import { invalidatePageCache } from "./pdf-cache";
+import { toast } from "@/hooks/use-toast";
+
+/** Тост об ошибке (вместо alert — не блокирует UI) */
+function toastError(title: string, detail?: string): void {
+  try {
+    toast({
+      variant: "destructive",
+      title,
+      description: detail ? (detail.length > 300 ? detail.slice(0, 300) + "…" : detail) : undefined,
+    });
+  } catch {
+    console.error(title, detail);
+  }
+}
+
+/** Тост-уведомление */
+function toastInfo(title: string, detail?: string): void {
+  try {
+    toast({ title, description: detail });
+  } catch {
+    console.log(title, detail);
+  }
+}
 
 /** Безопасно закрывает PDFDocumentProxy (освобождает память воркера pdf.js) */
 function destroyPdfJsDoc(doc: unknown): void {
@@ -137,6 +160,12 @@ export interface PageAdjustment {
 }
 
 /** Snapshot of every "layer" — captured BEFORE a mutation is applied */
+/**
+ * Снапшот истории — БЕЗ PDFDocumentProxy.
+ * Прокси pdf.js не сохраняются: они удерживают воркер и байты документа в памяти
+ * (до 60 слоёв = гигабайты), а после destroy() превращаются в «мину» для undo.
+ * Вместо прокси храним только байты — документ пересоздаётся из них при undo/redo.
+ */
 export interface UndoSnapshot {
   placedFragments: PlacedFragment[];
   textAnnotations: TextAnnotation[];
@@ -149,7 +178,13 @@ export interface UndoSnapshot {
   pageOrder: number[];
   totalPages: number;
   pdfFile: Uint8Array | null;
-  pdfJsDoc: any | null;
+  // Состояние «второго документа» (без прокси — байты шарятся по ссылке)
+  secondaryPdfFile: Uint8Array | null;
+  secondaryFileName: string;
+  secondaryTotalPages: number;
+  secondaryCurrentPage: number;
+  secondaryPageSelections: number[];
+  showSecondary: boolean;
 }
 
 /** One history entry ("layer") — stores the state before the mutation.
@@ -429,7 +464,12 @@ function captureSnapshot(s: PdfEditorState): UndoSnapshot {
     pageOrder: [...s.pageOrder],
     totalPages: s.totalPages,
     pdfFile: s.pdfFile,
-    pdfJsDoc: s.pdfJsDoc,
+    secondaryPdfFile: s.secondaryPdfFile,
+    secondaryFileName: s.secondaryFileName,
+    secondaryTotalPages: s.secondaryTotalPages,
+    secondaryCurrentPage: s.secondaryCurrentPage,
+    secondaryPageSelections: [...s.secondaryPageSelections],
+    showSecondary: s.showSecondary,
   };
 }
 
@@ -446,8 +486,97 @@ function applySnapshot(snapshot: UndoSnapshot): Partial<PdfEditorState> {
     pageOrder: snapshot.pageOrder,
     totalPages: snapshot.totalPages,
     pdfFile: snapshot.pdfFile,
-    pdfJsDoc: snapshot.pdfJsDoc,
+    secondaryPdfFile: snapshot.secondaryPdfFile,
+    secondaryFileName: snapshot.secondaryFileName,
+    secondaryTotalPages: snapshot.secondaryTotalPages,
+    secondaryCurrentPage: snapshot.secondaryCurrentPage,
+    secondaryPageSelections: snapshot.secondaryPageSelections,
+    showSecondary: snapshot.showSecondary,
   };
+}
+
+// ── Пересоздание pdf.js-документа из байтов ─────────────────────────────
+// (функции на уровне модуля — используют usePdfEditorStore.getState/setState)
+
+let primaryRebuildSeq = 0;
+async function rebuildPrimaryDoc(): Promise<void> {
+  const seq = ++primaryRebuildSeq;
+  const st = usePdfEditorStore.getState();
+  const pdfFile = st.pdfFile;
+  if (!pdfFile) {
+    destroyPdfJsDoc(st.pdfJsDoc);
+    usePdfEditorStore.setState({ pdfJsDoc: null });
+    return;
+  }
+  try {
+    const pdfjsLib = await initPdfJs();
+    const doc = await pdfjsLib.getDocument({ data: pdfFile.slice() }).promise;
+    // За время загрузки состояние могло измениться — отбрасываем устаревший результат
+    const cur = usePdfEditorStore.getState();
+    if (seq !== primaryRebuildSeq || cur.pdfFile !== pdfFile) {
+      destroyPdfJsDoc(doc);
+      return;
+    }
+    destroyPdfJsDoc(cur.pdfJsDoc);
+    usePdfEditorStore.setState({ pdfJsDoc: doc, docVersion: cur.docVersion + 1 });
+  } catch {
+    // Не смогли пересоздать — оставляем pdfJsDoc = null (рендер покажет заглушку)
+  }
+}
+
+let secondaryRebuildSeq = 0;
+async function rebuildSecondaryDoc(): Promise<void> {
+  const seq = ++secondaryRebuildSeq;
+  const st = usePdfEditorStore.getState();
+  const secondaryPdfFile = st.secondaryPdfFile;
+  if (!secondaryPdfFile) return;
+  try {
+    const pdfjsLib = await initPdfJs();
+    const doc = await pdfjsLib.getDocument({ data: secondaryPdfFile.slice() }).promise;
+    const cur = usePdfEditorStore.getState();
+    if (seq !== secondaryRebuildSeq || cur.secondaryPdfFile !== secondaryPdfFile || !cur.showSecondary) {
+      destroyPdfJsDoc(doc);
+      return;
+    }
+    destroyPdfJsDoc(cur.secondaryPdfJsDoc);
+    usePdfEditorStore.setState({
+      secondaryPdfJsDoc: doc,
+      secondaryTotalPages: doc.numPages,
+      docVersion: cur.docVersion + 1,
+    });
+  } catch {
+    // аналогично — молча
+  }
+}
+
+/** Бюджет памяти истории: байты документов в снапшотах шарятся по ссылке,
+ *  поэтому считаем уникальные массивы и отбрасываем старейшие слои,
+ *  когда суммарный объём превышает лимит. */
+const HISTORY_BYTES_LIMIT = 320 * 1024 * 1024;
+const HISTORY_MIN_ENTRIES = 10;
+function enforceHistoryBudget(entries: HistoryEntry[]): { kept: HistoryEntry[]; dropped: number } {
+  const kept: HistoryEntry[] = [];
+  const seen = new Set<Uint8Array>();
+  let total = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    let add = 0;
+    for (const sn of [e.before, e.after]) {
+      if (!sn) continue;
+      for (const b of [sn.pdfFile, sn.secondaryPdfFile]) {
+        if (b && !seen.has(b)) {
+          seen.add(b);
+          add += b.length;
+        }
+      }
+    }
+    if (total + add > HISTORY_BYTES_LIMIT && kept.length >= HISTORY_MIN_ENTRIES) {
+      break; // всё, что старше, отбрасываем
+    }
+    total += add;
+    kept.unshift(e);
+  }
+  return { kept, dropped: entries.length - kept.length };
 }
 
 export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
@@ -497,9 +626,12 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       before: captureSnapshot(s),
     });
     if (entries.length > HISTORY_LIMIT) entries.splice(0, entries.length - HISTORY_LIMIT);
+    // Бюджет байтов: тяжёлые структурные операции (склейка, удаление страниц)
+    // не должны удерживать гигабайты промежуточных версий документа
+    const { kept } = enforceHistoryBudget(entries);
     return {
-      historyStack: entries,
-      historyIndex: entries.length,
+      historyStack: kept,
+      historyIndex: kept.length,
       canUndo: true,
       canRedo: false,
       hasUnsavedChanges: true,
@@ -510,12 +642,24 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     const s = get();
     if (s.historyIndex <= 0) return;
     const entry = s.historyStack[s.historyIndex - 1];
+    const target = entry.before;
     const after = captureSnapshot(s);
-    const docChanged = entry.before.pdfFile !== s.pdfFile;
+    const docChanged = target.pdfFile !== s.pdfFile;
+    // Прокси не хранится в снапшотах: если байты изменились — документ пересоздаётся.
+    // Если байты те же — текущий живой прокси сохраняется.
+    const keepPrimaryDoc = !docChanged && !!s.pdfJsDoc;
+    const secondaryChanged =
+      target.secondaryPdfFile !== s.secondaryPdfFile ||
+      target.showSecondary !== s.showSecondary;
+    const keepSecondaryDoc = !secondaryChanged && !!s.secondaryPdfJsDoc;
+    const oldPrimaryDoc = s.pdfJsDoc;
+    const oldSecondaryDoc = s.secondaryPdfJsDoc;
     set({
-      ...applySnapshot(entry.before),
+      ...applySnapshot(target),
+      pdfJsDoc: keepPrimaryDoc ? oldPrimaryDoc : null,
+      secondaryPdfJsDoc: keepSecondaryDoc ? oldSecondaryDoc : null,
       // Clamp: слот страницы мог исчезнуть (например, отмена добавленных страниц)
-      currentPage: Math.max(1, Math.min(s.currentPage, entry.before.totalPages || 1)),
+      currentPage: Math.max(1, Math.min(s.currentPage, target.totalPages || 1)),
       historyStack: s.historyStack.map((e, i) => (i === s.historyIndex - 1 ? { ...e, after } : e)),
       historyIndex: s.historyIndex - 1,
       canUndo: s.historyIndex - 1 > 0,
@@ -524,6 +668,17 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       selectedFragment: null,
       hasUnsavedChanges: true,
     });
+    // Освобождаем прокси прежних байтов и пересоздаём документ из новых (асинхронно)
+    if (!keepPrimaryDoc) {
+      if (oldPrimaryDoc && s.pdfFile !== target.pdfFile) destroyPdfJsDoc(oldPrimaryDoc);
+      if (target.pdfFile) void rebuildPrimaryDoc();
+    }
+    if (!keepSecondaryDoc) {
+      if (oldSecondaryDoc && (s.secondaryPdfFile !== target.secondaryPdfFile || !target.showSecondary)) {
+        destroyPdfJsDoc(oldSecondaryDoc);
+      }
+      if (target.showSecondary && target.secondaryPdfFile) void rebuildSecondaryDoc();
+    }
   },
 
   redo: () => {
@@ -531,10 +686,20 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     if (s.historyIndex >= s.historyStack.length) return;
     const entry = s.historyStack[s.historyIndex];
     if (!entry.after) return; // nothing to redo
-    const docChanged = entry.after.pdfFile !== s.pdfFile;
+    const target = entry.after;
+    const docChanged = target.pdfFile !== s.pdfFile;
+    const keepPrimaryDoc = !docChanged && !!s.pdfJsDoc;
+    const secondaryChanged =
+      target.secondaryPdfFile !== s.secondaryPdfFile ||
+      target.showSecondary !== s.showSecondary;
+    const keepSecondaryDoc = !secondaryChanged && !!s.secondaryPdfJsDoc;
+    const oldPrimaryDoc = s.pdfJsDoc;
+    const oldSecondaryDoc = s.secondaryPdfJsDoc;
     set({
-      ...applySnapshot(entry.after),
-      currentPage: Math.max(1, Math.min(s.currentPage, entry.after.totalPages || 1)),
+      ...applySnapshot(target),
+      pdfJsDoc: keepPrimaryDoc ? oldPrimaryDoc : null,
+      secondaryPdfJsDoc: keepSecondaryDoc ? oldSecondaryDoc : null,
+      currentPage: Math.max(1, Math.min(s.currentPage, target.totalPages || 1)),
       historyIndex: s.historyIndex + 1,
       canUndo: true,
       canRedo: s.historyIndex + 1 < s.historyStack.length,
@@ -542,6 +707,16 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       selectedFragment: null,
       hasUnsavedChanges: true,
     });
+    if (!keepPrimaryDoc) {
+      if (oldPrimaryDoc && s.pdfFile !== target.pdfFile) destroyPdfJsDoc(oldPrimaryDoc);
+      if (target.pdfFile) void rebuildPrimaryDoc();
+    }
+    if (!keepSecondaryDoc) {
+      if (oldSecondaryDoc && (s.secondaryPdfFile !== target.secondaryPdfFile || !target.showSecondary)) {
+        destroyPdfJsDoc(oldSecondaryDoc);
+      }
+      if (target.showSecondary && target.secondaryPdfFile) void rebuildSecondaryDoc();
+    }
   },
 
   jumpToHistory: (position) => {
@@ -770,6 +945,9 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   },
 
   openSecondaryPdf: async (file: ArrayBuffer, fileName: string) => {
+    // Снапшоты теперь без прокси — открытие/закрытие «второго документа»
+    // безопасно попадает в историю (Ctrl+Z возвращает прежний источник)
+    get().pushHistory("Открытие источника фрагментов");
     const pdfjsLib = await initPdfJs();
     const doc = await pdfjsLib.getDocument({ data: new Uint8Array(file).slice() }).promise;
     const oldSecondary = get().secondaryPdfJsDoc;
@@ -905,7 +1083,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       });
     } catch (err) {
       console.error('deletePages error:', err);
-      alert('Ошибка при удалении страниц: ' + String(err));
+      toastError('Ошибка при удалении страниц', String(err));
       set({ isProcessing: false });
     }
   },
@@ -953,7 +1131,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       });
     } catch (err) {
       console.error('extractPages error:', err);
-      alert('Ошибка при извлечении страниц: ' + String(err));
+      toastError('Ошибка при извлечении страниц', String(err));
       set({ isProcessing: false });
     }
   },
@@ -992,7 +1170,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       }
       if (added === 0) {
         set({ isProcessing: false });
-        alert('Не удалось добавить выбранные файлы. Убедитесь, что это PDF-документы.');
+        toastError('Не удалось добавить выбранные файлы', 'Убедитесь, что это PDF-документы.');
         return 0;
       }
       const saved = await mainDoc.save();
@@ -1022,12 +1200,15 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         isProcessing: false,
       });
       if (failed.length > 0) {
-        alert(`Добавлено страниц: ${added}. Не удалось добавить: ${failed.join(', ')}`);
+        toastInfo(
+          `Добавлено страниц: ${added}`,
+          `Не удалось добавить: ${failed.join(', ')}`
+        );
       }
       return added;
     } catch (err) {
       console.error('appendPdfFiles error:', err);
-      alert('Ошибка при добавлении PDF: ' + String(err));
+      toastError('Ошибка при добавлении PDF', String(err));
       set({ isProcessing: false });
       return 0;
     }

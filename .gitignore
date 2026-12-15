@@ -71,3 +71,12 @@ db/custom.db*
 # RPM build tree (rpmbuild topdir)
 .rpm-top/
 /.rpm-top/
+
+# Sandbox / инфраструктура (не часть приложения)
+.zscripts/
+/Caddyfile
+/install.sh
+/upload/
+/dist-electron/
+/*.tar.gz
+/*.rpm
