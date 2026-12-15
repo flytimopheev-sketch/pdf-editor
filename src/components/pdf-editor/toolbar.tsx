@@ -1320,6 +1320,7 @@ function MoreMenu({ editLocked }: { editLocked: boolean }) {
         {item(`${t('Сжать PDF (DPI)')} — 300`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 300 } }), { disabled: !pdfFile })}
         {item(`${t('Экспорт страниц в изображения (ZIP)')} — PNG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'png' } }), { disabled: !pdfFile })}
         {item(`${t('Экспорт страниц в изображения (ZIP)')} — JPG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'jpg' } }), { disabled: !pdfFile })}
+        {item(t('Второй документ'), <FileText className="w-4 h-4" />, () => dispatch('pdf-open-secondary'), { disabled: !pdfFile })}
 
         <Separator className="my-1.5" />
 
@@ -1335,6 +1336,7 @@ export function Toolbar() {
   useLang();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const appendInputRef = useRef<HTMLInputElement>(null);
+  const secondaryInputRef = useRef<HTMLInputElement>(null);
 
   // П.16: точечные селекторы — компонент перерисовывается только
   // при изменении используемых срезов состояния
@@ -1508,6 +1510,29 @@ export function Toolbar() {
       window.removeEventListener('pdf-extract-selected-pages', onExtractSelected);
     };
   }, []);
+
+  // ── «Второй документ» (источник фрагментов) — из меню «⋯» и кнопки
+  const openSecondaryDialog = useCallback(() => {
+    secondaryInputRef.current?.click();
+  }, []);
+
+  useEffect(() => {
+    const onOpenSecondary = () => openSecondaryDialog();
+    window.addEventListener('pdf-open-secondary', onOpenSecondary);
+    return () => window.removeEventListener('pdf-open-secondary', onOpenSecondary);
+  }, [openSecondaryDialog]);
+
+  const handleSecondaryOpen = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      const buffer = ev.target?.result as ArrayBuffer;
+      await usePdfEditorStore.getState().openSecondaryPdf(buffer, file.name);
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  };
 
   const st = usePdfEditorStore.getState;
 
@@ -1874,6 +1899,13 @@ export function Toolbar() {
             multiple
             className="hidden"
             onChange={handleAppendChange}
+          />
+          <input
+            ref={secondaryInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            className="hidden"
+            onChange={handleSecondaryOpen}
           />
         </div>
       </div>
