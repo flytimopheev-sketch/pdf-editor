@@ -83,3 +83,7 @@ db/custom.db*
 
 # Артефакты релиза (выкладываются в Release, в репозиторий не попадают)
 /SHA256SUMS.txt
+
+# Next.js static export (Electron build artifacts)
+out/
+.api-hidden-for-export/

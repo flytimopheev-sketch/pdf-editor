@@ -1,21 +1,16 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 
-// П.35 ROADMAP: современный UI-шрифт. Geist — геометрический sans
-// (близок к Inter), самодостаточно хостится внутри сборки (офлайн-требование
-// РЕД ОС — внешние CDN не используются). Добавлена кириллица: ранее шрифт
-// подключался только с латиницей и русский текст рисовался системным serif.
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin", "cyrillic"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin", "cyrillic"],
-});
+/**
+ * П.35 ROADMAP: UI-шрифт — системный стек (см. --font-sans в globals.css).
+ *
+ * Ранее: next/font/google (Geist) — тянул шрифт из сети при сборке, причём
+ * только с латиницей, и русский текст рисовался системным serif-фолбэком
+ * (та самая «Times-подобная» проблема). Теперь сборка автономна
+ * (офлайн-требование РЕД ОС), а стек подбирает современный sans системы:
+ * Inter на Linux с установленным Inter, Segoe UI в Windows и т.д.
+ */
 
 export const metadata: Metadata = {
   title: "Редактор PDF",
@@ -58,9 +53,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body
-        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased bg-background text-foreground`}
-      >
+      <body className="font-sans antialiased bg-background text-foreground">
         {children}
         <Toaster />
       </body>

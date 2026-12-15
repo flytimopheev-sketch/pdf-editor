@@ -1653,7 +1653,7 @@ function MemoryMetricsDialog({ open, onClose }: { open: boolean; onClose: () => 
           </div>
         ) : (
           <p className="text-xs text-slate-400 py-6 text-center">
-            {(window as unknown as { electronAPI?: { getMemoryMetrics?: unknown } }).electronAPI?.getMemoryMetrics
+            {typeof window !== "undefined" && (window as unknown as { electronAPI?: { getMemoryMetrics?: unknown } }).electronAPI?.getMemoryMetrics
               ? "..."
               : "Доступно только в настольной сборке (Electron)"}
           </p>
