@@ -2,6 +2,16 @@ import { create } from "zustand";
 import { uint8ArrayToBase64, base64ToUint8Array } from "./pdf-utils";
 import { invalidatePageCache } from "./pdf-cache";
 import { toast } from "@/hooks/use-toast";
+import { t } from "./i18n";
+import {
+  idbGetAllTemplates,
+  idbPutTemplate,
+  idbDeleteTemplate,
+  registerBlobUrl,
+  getRegisteredBlob,
+  dataUrlToBlob,
+  migrateLegacySignatureTemplates,
+} from "./fragment-store";
 
 /** Тост об ошибке (вместо alert — не блокирует UI) */
 function toastError(title: string, detail?: string): void {
@@ -14,6 +24,10 @@ function toastError(title: string, detail?: string): void {
   } catch {
     console.error(title, detail);
   }
+}
+
+function loadSignatureTemplatesSync(): SignatureTemplate[] {
+  return []; // шаблоны загружаются асинхронно из IndexedDB (loadSignatureTemplatesFromIdb)
 }
 
 /** Тост-уведомление */
@@ -159,6 +173,9 @@ export interface PageAdjustment {
   contrast: number;    // -100 to 100, default 0
 }
 
+/** Режим работы окна: «Просмотр» (только чтение) / «Редактирование» (п.29 ROADMAP) */
+export type UiMode = "view" | "edit";
+
 /** Snapshot of every "layer" — captured BEFORE a mutation is applied */
 /**
  * Снапшот истории — БЕЗ PDFDocumentProxy.
@@ -238,6 +255,8 @@ export interface PdfEditorState {
   zoomLevel: number;
   isProcessing: boolean;
   secondaryPanelWidth: number;
+  // ── Режим Просмотр / Редактирование (п.29 ROADMAP) ──
+  uiMode: UiMode;
   // ── Инструменты: перо и ластик ──
   penWidth: number;      // толщина пера (PDF units)
   eraserSize: number;    // размер ластика (PDF units)
@@ -264,6 +283,8 @@ export interface PdfEditorState {
   clearHistory: () => void;
 
   loadPdf: (file: ArrayBuffer, fileName: string) => Promise<void>;
+  /** Загрузить шаблоны подписей из IndexedDB (+ миграция старого localStorage) */
+  loadSignatureTemplatesFromIdb: () => Promise<void>;
   /** Полностью закрыть текущий документ (и второй PDF) с освобождением памяти */
   closeDocument: () => void;
   /** Отметить документ как сохранённый (после успешной записи файла) */
@@ -273,6 +294,12 @@ export interface PdfEditorState {
   appendPdfFiles: (files: File[]) => Promise<number>;
   setCurrentPage: (page: number) => void;
   rotatePage: (degrees: number) => void;
+  /** Повернуть конкретную страницу (используется панелью миниатюр, п.30) */
+  rotatePageAt: (page: number, degrees: number) => void;
+  /** Продублировать страницу (копия вставляется сразу после оригинала, п.30) */
+  duplicatePage: (page: number) => Promise<void>;
+  /** Режим Просмотр / Редактирование (п.29) */
+  setUiMode: (mode: UiMode) => void;
   setActiveTool: (tool: ToolType) => void;
   setFont: (font: string) => void;
   setFontSize: (size: number) => void;
@@ -431,25 +458,6 @@ async function initPdfJs() {
   return pdfjsLib;
 }
 
-function loadSignatureTemplates(): SignatureTemplate[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem("pdf-signature-templates");
-    return raw ? JSON.parse(raw as string) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveSignatureTemplatesToStorage(templates: SignatureTemplate[]) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem("pdf-signature-templates", JSON.stringify(templates));
-  } catch {
-    // ignore storage errors
-  }
-}
-
 /** Fast snapshot: shallow item copies (base64 image data is shared by reference) */
 function captureSnapshot(s: PdfEditorState): UndoSnapshot {
   return {
@@ -519,6 +527,8 @@ async function rebuildPrimaryDoc(): Promise<void> {
     }
     destroyPdfJsDoc(cur.pdfJsDoc);
     usePdfEditorStore.setState({ pdfJsDoc: doc, docVersion: cur.docVersion + 1 });
+    // П.17: битмапы прежних байтов не нужны — освобождаем кэш primary
+    invalidatePageCache("primary");
   } catch {
     // Не смогли пересоздать — оставляем pdfJsDoc = null (рендер покажет заглушку)
   }
@@ -544,6 +554,8 @@ async function rebuildSecondaryDoc(): Promise<void> {
       secondaryTotalPages: doc.numPages,
       docVersion: cur.docVersion + 1,
     });
+    // П.17: битмапы прежних байтов не нужны — освобождаем кэш secondary
+    invalidatePageCache("secondary");
   } catch {
     // аналогично — молча
   }
@@ -579,6 +591,20 @@ function enforceHistoryBudget(entries: HistoryEntry[]): { kept: HistoryEntry[]; 
   return { kept, dropped: entries.length - kept.length };
 }
 
+/** П.17: пересчитать бюджет ПОСЛЕ добавления after-снапшота (undo/redo).
+ *  Отбрасываются старейшие слои — historyIndex сдвигается на их число. */
+function trimHistoryBudget(): void {
+  const st = usePdfEditorStore.getState();
+  if (st.historyStack.length === 0) return;
+  const { kept, dropped } = enforceHistoryBudget(st.historyStack);
+  if (dropped > 0) {
+    usePdfEditorStore.setState({
+      historyStack: kept,
+      historyIndex: Math.max(0, st.historyIndex - dropped),
+    });
+  }
+}
+
 export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   pdfFile: null, fileName: "", totalPages: 0, currentPage: 1, pdfJsDoc: null,
   docVersion: 0,
@@ -596,10 +622,11 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
   secondaryTotalPages: 0, secondaryCurrentPage: 1, secondaryPageSelections: [], showSecondary: false,
   zoomLevel: 1.0, isProcessing: false, secondaryPanelWidth: 400,
+  uiMode: "edit" as UiMode,
   penWidth: 2, eraserSize: 12,
   hasUnsavedChanges: false,
   historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
-  signatureTemplates: loadSignatureTemplates(),
+  signatureTemplates: loadSignatureTemplatesSync(),
   searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
   ocrResults: {}, ocrDocVersion: -1,
 
@@ -668,6 +695,9 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       selectedFragment: null,
       hasUnsavedChanges: true,
     });
+    // П.17: снапшот after добавил байты — пересчитываем бюджет истории,
+    // отбрасывая старейшие слои (historyIndex сдвигается на число отброшенных)
+    trimHistoryBudget();
     // Освобождаем прокси прежних байтов и пересоздаём документ из новых (асинхронно)
     if (!keepPrimaryDoc) {
       if (oldPrimaryDoc && s.pdfFile !== target.pdfFile) destroyPdfJsDoc(oldPrimaryDoc);
@@ -707,6 +737,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       selectedFragment: null,
       hasUnsavedChanges: true,
     });
+    // П.17: бюджет истории после redo (аналогично undo)
+    trimHistoryBudget();
     if (!keepPrimaryDoc) {
       if (oldPrimaryDoc && s.pdfFile !== target.pdfFile) destroyPdfJsDoc(oldPrimaryDoc);
       if (target.pdfFile) void rebuildPrimaryDoc();
@@ -759,6 +791,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       pageRotations: {}, textAnnotations: get().textAnnotations.filter((a) => a.source !== "primary"),
       selectedFragment: null, clipboardFragment: null,
       activeTool: null, zoomLevel: 1.0,
+      uiMode: "edit",
       pageAdjustments: get().pageAdjustments,
       placedFragments: get().placedFragments.filter((f) => f.source !== "primary"),
       eraserStrokes: get().eraserStrokes.filter((s) => s.source !== "primary"),
@@ -800,14 +833,27 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
 
   markSaved: () => set({ hasUnsavedChanges: false }),
 
+  /** Шаблоны подписей из IndexedDB (п.14): миграция localStorage → IDB, Blob → objectURL */
+  loadSignatureTemplatesFromIdb: async () => {
+    await migrateLegacySignatureTemplates();
+    const stored = await idbGetAllTemplates();
+    const templates: SignatureTemplate[] = stored.map((st) => ({
+      id: st.id,
+      name: st.name,
+      createdAt: st.createdAt,
+      fragment: { ...st.meta, imageData: registerBlobUrl(st.blob) },
+    }));
+    set({ signatureTemplates: templates });
+  },
+
   /** Страницы из изображений: замена байтов документа на готовую версию
    *  (старые страницы + добавленные). Отдельный слой истории — Ctrl+Z
    *  полностью возвращает прежний документ. */
   appendImagesAsPages: async (newBytes: Uint8Array, addedPages: number, firstNewPage: number) => {
     get().pushHistory(
       addedPages === 1
-        ? "Страница из изображения"
-        : `Страницы из изображений (+${addedPages})`,
+        ? t("Страница из изображения")
+        : `${t("Страницы из изображений")} (+${addedPages})`,
     );
     const pdfjsLib = await initPdfJs();
     const doc = await pdfjsLib.getDocument({ data: newBytes.slice() }).promise;
@@ -824,6 +870,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     });
     // Прежний pdf.js-документ больше никому не нужен — освобождаем память
     destroyPdfJsDoc(oldDoc);
+    // П.17: битмапы прежних байтов освобождаем сразу
+    invalidatePageCache("primary");
   },
 
   setCurrentPage: (page) => {
@@ -833,12 +881,21 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     }
   },
 
-  rotatePage: (degrees) => {
-    get().pushHistory(degrees > 0 ? `Поворот +${degrees}°` : `Поворот ${degrees}°`);
-    const { currentPage, pageRotations } = get();
-    const cur = pageRotations[currentPage] || 0;
-    set({ pageRotations: { ...pageRotations, [currentPage]: (cur + degrees + 360) % 360 } });
+  rotatePage: (degrees) => get().rotatePageAt(get().currentPage, degrees),
+
+  rotatePageAt: (page, degrees) => {
+    get().pushHistory(`${t("Поворот")} ${degrees > 0 ? "+" : ""}${degrees}°`);
+    const { pageRotations } = get();
+    const cur = pageRotations[page] || 0;
+    set({ pageRotations: { ...pageRotations, [page]: (cur + degrees + 360) % 360 } });
   },
+
+  setUiMode: (mode) => set((s) => ({
+    uiMode: mode,
+    // В режиме просмотра инструменты редактирования отключены
+    activeTool: mode === "view" ? null : s.activeTool,
+    selectedFragment: mode === "view" ? null : s.selectedFragment,
+  })),
 
   setActiveTool: (tool) => set((s) => ({
     activeTool: s.activeTool === tool ? null : tool,
@@ -850,17 +907,17 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   setTextColor: (c) => set({ currentTextColor: c, pickedColor: c }),
 
   addTextAnnotation: (a) => {
-    get().pushHistory("Добавление текста");
+    get().pushHistory(t("Добавление текста"));
     set((s) => ({ textAnnotations: [...s.textAnnotations, a] }));
   },
   updateTextAnnotation: (id, u) => {
-    get().pushHistory("Изменение текста", { key: `text-${id}` });
+    get().pushHistory(t("Изменение текста"), { key: `text-${id}` });
     set((s) => ({
       textAnnotations: s.textAnnotations.map((a) => a.id === id ? { ...a, ...u } : a),
     }));
   },
   removeTextAnnotation: (id) => {
-    get().pushHistory("Удаление текста");
+    get().pushHistory(t("Удаление текста"));
     set((s) => ({
       textAnnotations: s.textAnnotations.filter((a) => a.id !== id),
     }));
@@ -879,19 +936,19 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   setClipboardFragment: (f) => set({ clipboardFragment: f }),
 
   addPlacedFragment: (fp) => {
-    get().pushHistory("Вставка фрагмента");
+    get().pushHistory(t("Вставка фрагмента"));
     set((s) => ({ placedFragments: [...s.placedFragments, fp] }));
   },
   updatePlacedFragment: (id, updates, opts) => {
     if (!opts?.silent) {
-      get().pushHistory("Изменение фрагмента", { key: opts?.key });
+      get().pushHistory(t("Изменение фрагмента"), { key: opts?.key });
     }
     set((s) => ({
       placedFragments: s.placedFragments.map((f) => f.id === id ? { ...f, ...updates } : f),
     }));
   },
   removePlacedFragment: (id) => {
-    get().pushHistory("Удаление фрагмента");
+    get().pushHistory(t("Удаление фрагмента"));
     set((s) => ({
       placedFragments: s.placedFragments.filter((f) => f.id !== id),
     }));
@@ -906,7 +963,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   }),
 
   addEraserStroke: (stroke) => {
-    get().pushHistory("Ластик");
+    get().pushHistory(t("Ластик"));
     set((s) => ({
       eraserStrokes: [...s.eraserStrokes, stroke],
       // Ластик стирает и нарисованное пером: сегменты штрихов под кистью удаляются
@@ -917,7 +974,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     const s = get();
     const idx = s.eraserStrokes.findLastIndex((st) => st.source === source && st.pageIndex === pageIndex);
     if (idx === -1) return;
-    get().pushHistory("Отмена ластика");
+    get().pushHistory(t("Отмена ластика"));
     set((cur) => {
       const updated = [...cur.eraserStrokes];
       const i = updated.findLastIndex((st) => st.source === source && st.pageIndex === pageIndex);
@@ -926,20 +983,20 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     });
   },
   clearEraserStrokes: (source) => {
-    get().pushHistory("Очистка ластика");
+    get().pushHistory(t("Очистка ластика"));
     set((s) => ({
       eraserStrokes: s.eraserStrokes.filter((st) => st.source !== source),
     }));
   },
   setPageAdjustment: (pageIndex, adjustment) => {
-    get().pushHistory("Яркость / контраст");
+    get().pushHistory(t("Яркость / контраст"));
     set((s) => ({
       pageAdjustments: { ...s.pageAdjustments, [pageIndex]: adjustment },
     }));
   },
   clearPageAdjustment: (pageIndex) => {
     if (!get().pageAdjustments[pageIndex]) return;
-    get().pushHistory("Сброс яркости / контраста");
+    get().pushHistory(t("Сброс яркости / контраста"));
     set((s) => {
       const adj = { ...s.pageAdjustments };
       delete adj[pageIndex];
@@ -950,7 +1007,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   openSecondaryPdf: async (file: ArrayBuffer, fileName: string) => {
     // Снапшоты теперь без прокси — открытие/закрытие «второго документа»
     // безопасно попадает в историю (Ctrl+Z возвращает прежний источник)
-    get().pushHistory("Открытие источника фрагментов");
+    get().pushHistory(t("Открытие источника фрагментов"));
     const pdfjsLib = await initPdfJs();
     const doc = await pdfjsLib.getDocument({ data: new Uint8Array(file).slice() }).promise;
     const oldSecondary = get().secondaryPdfJsDoc;
@@ -965,7 +1022,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   },
 
   closeSecondaryPdf: () => {
-    get().pushHistory("Закрытие источника фрагментов");
+    get().pushHistory(t("Закрытие источника фрагментов"));
     destroyPdfJsDoc(get().secondaryPdfJsDoc);
     set({
       secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
@@ -1011,7 +1068,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     } = get();
     if (!pdfFile || pages.length === 0) return;
     // Layer: captured BEFORE deletion (includes old pdfFile → fully reversible)
-    get().pushHistory(`Удаление страниц (${pages.length})`);
+    get().pushHistory(`${t("Удаление страниц")} (${pages.length})`);
     set({ isProcessing: true });
     try {
       // Client-side: use pdf-lib directly (no server API)
@@ -1087,9 +1144,11 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       });
       // Прежний pdf.js-документ заменён новым байтовым набором — освобождаем прокси
       destroyPdfJsDoc(oldDoc);
+      // П.17: битмапы прежних байтов освобождаем сразу
+      invalidatePageCache("primary");
     } catch (err) {
       console.error('deletePages error:', err);
-      toastError('Ошибка при удалении страниц', String(err));
+      toastError(t('Ошибка при удалении страниц'), String(err));
       set({ isProcessing: false });
     }
   },
@@ -1126,24 +1185,24 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       // Спрашиваем, куда сохранить извлечённые страницы
       const { requestSaveAs } = await import('./save-as');
       requestSaveAs({
-        title: 'Извлечь страницы',
+        title: t('Извлечь страницы'),
         defaultName:
-          (fileName || 'документ').replace(/\.pdf$/i, '') + '_извлечено.pdf',
+          (fileName || 'документ').replace(/\.pdf$/i, '') + '_' + t('извлечено') + '.pdf',
         accept: { 'application/pdf': ['.pdf'] },
-        typeLabel: 'PDF документ',
-        scopeHint: `выбранные страницы: ${[...pages].sort((a, b) => a - b).join(', ')}`,
+        typeLabel: t('PDF документ'),
+        scopeHint: `${t('выбранные страницы:')} ${[...pages].sort((a, b) => a - b).join(', ')}`,
         getBlob: async () =>
           new Blob([savedBytes as unknown as BlobPart], { type: 'application/pdf' }),
       });
     } catch (err) {
       console.error('extractPages error:', err);
-      toastError('Ошибка при извлечении страниц', String(err));
+      toastError(t('Ошибка при извлечении страниц'), String(err));
       set({ isProcessing: false });
     }
   },
 
   movePage: (from, to) => {
-    get().pushHistory("Перемещение страницы");
+    get().pushHistory(t("Перемещение страницы"));
     set((s) => {
       const o = [...s.pageOrder];
       if (from < 0 || from >= o.length || to < 0 || to >= o.length) return s;
@@ -1151,6 +1210,74 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       o.splice(to, 0, m);
       return { pageOrder: o };
     });
+  },
+
+  /** П.30: дублирование страницы — копия вставляется сразу после оригинала.
+   *  Структурная операция с полным слоем истории (Ctrl+Z возвращает всё). */
+  duplicatePage: async (page) => {
+    const { pdfFile, pageOrder, pdfJsDoc } = get();
+    if (!pdfFile || !pdfJsDoc) return;
+    const srcCount = pdfJsDoc.numPages;
+    if (page < 1 || page > srcCount) return;
+    set({ isProcessing: true });
+    try {
+      get().pushHistory(t("Дублирование страницы"));
+      const { PDFDocument } = await import("pdf-lib");
+      const srcDoc = await PDFDocument.load(pdfFile);
+      const newDoc = await PDFDocument.create();
+      // План копирования: порядок отображения, после page — его копия
+      const order = pageOrder.length === srcCount
+        ? pageOrder
+        : Array.from({ length: srcCount }, (_, i) => i + 1);
+      const plan: number[] = [];
+      for (const pp of order) {
+        plan.push(pp);
+        if (pp === page) plan.push(pp);
+      }
+      for (const srcP of plan) {
+        const [copied] = await newDoc.copyPages(srcDoc, [srcP - 1]);
+        newDoc.addPage(copied);
+      }
+      const newBytes = new Uint8Array(await newDoc.save());
+      const newTotal = newDoc.getPageCount();
+      // Пересчёт индексов аннотаций: физическая страница pp → новый номер
+      const oldToNew: Record<number, number> = {};
+      plan.forEach((srcP, idx) => {
+        if (oldToNew[srcP] === undefined) oldToNew[srcP] = idx + 1;
+      });
+      const remap = <T extends { source: string; pageIndex: number }>(arr: T[]): T[] =>
+        arr.map((a) =>
+          a.source === "primary" && oldToNew[a.pageIndex]
+            ? { ...a, pageIndex: oldToNew[a.pageIndex] }
+            : a,
+        );
+      const pdfjsLib = await initPdfJs();
+      const doc = await pdfjsLib.getDocument({ data: newBytes.slice() }).promise;
+      const oldDoc = get().pdfJsDoc;
+      const cur = get();
+      set({
+        pdfFile: newBytes,
+        pdfJsDoc: doc,
+        totalPages: newTotal,
+        docVersion: cur.docVersion + 1,
+        pageOrder: Array.from({ length: newTotal }, (_, i) => i + 1),
+        pageSelections: [],
+        textAnnotations: remap(cur.textAnnotations),
+        placedFragments: remap(cur.placedFragments),
+        eraserStrokes: remap(cur.eraserStrokes),
+        drawingStrokes: remap(cur.drawingStrokes),
+        stickyNotes: remap(cur.stickyNotes),
+        markAnnotations: remap(cur.markAnnotations),
+        isProcessing: false,
+      });
+      destroyPdfJsDoc(oldDoc);
+      invalidatePageCache("primary");
+      toastInfo(`${t("Дублирование страницы")}: ${page} → ${oldToNew[page]! + 1}`);
+    } catch (err) {
+      console.error("duplicatePage error:", err);
+      toastError(t("Не удалось продублировать страницу"), String(err));
+      set({ isProcessing: false });
+    }
   },
 
   appendPdfFiles: async (files) => {
@@ -1176,7 +1303,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       }
       if (added === 0) {
         set({ isProcessing: false });
-        toastError('Не удалось добавить выбранные файлы', 'Убедитесь, что это PDF-документы.');
+        toastError(t('Не удалось добавить выбранные файлы'), t('Убедитесь, что это PDF-документы.'));
         return 0;
       }
       const saved = await mainDoc.save();
@@ -1192,7 +1319,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       const totalPages = doc.numPages;
       const pageOrder = Array.from({ length: totalPages }, (_, i) => i + 1);
 
-      get().pushHistory(`Добавление PDF (+${added} стр.)`);
+      get().pushHistory(`${t("Добавление PDF")} (+${added} ${t("стр.")})`);
       const cur = get();
       usePdfEditorStore.setState({
         pdfFile: newBytes,
@@ -1207,16 +1334,18 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       });
       // Прежний документ (pdfJsDoc, захваченный в начале) заменён — освобождаем прокси
       destroyPdfJsDoc(pdfJsDoc);
+      // П.17: битмапы прежних байтов освобождаем сразу
+      invalidatePageCache("primary");
       if (failed.length > 0) {
         toastInfo(
-          `Добавлено страниц: ${added}`,
-          `Не удалось добавить: ${failed.join(', ')}`
+          `${t("Добавлено страниц:")} ${added}`,
+          `${t("Не удалось добавить:")} ${failed.join(", ")}`
         );
       }
       return added;
     } catch (err) {
       console.error('appendPdfFiles error:', err);
-      toastError('Ошибка при добавлении PDF', String(err));
+      toastError(t('Ошибка при добавлении PDF'), String(err));
       set({ isProcessing: false });
       return 0;
     }
@@ -1224,37 +1353,37 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
 
   addDrawingStroke: (stroke) => {
     const labelByKind: Record<string, string> = {
-      pen: "Рисование пером",
-      lighten: "Осветление",
-      darken: "Затемнение",
-      smooth: "Сглаживание",
+      pen: t("Рисование пером"),
+      lighten: t("Осветление"),
+      darken: t("Затемнение"),
+      smooth: t("Сглаживание"),
     };
-    get().pushHistory(labelByKind[stroke.kind || "pen"] || "Рисование пером");
+    get().pushHistory(labelByKind[stroke.kind || "pen"] || t("Рисование пером"));
     set((s) => ({ drawingStrokes: [...s.drawingStrokes, stroke] }));
   },
 
   removeDrawingStroke: (id) => {
-    get().pushHistory("Удаление штриха");
+    get().pushHistory(t("Удаление штриха"));
     set((s) => ({
       drawingStrokes: s.drawingStrokes.filter((st) => st.id !== id),
     }));
   },
 
   clearDrawingStrokes: (source) => {
-    get().pushHistory("Очистка рисования");
+    get().pushHistory(t("Очистка рисования"));
     set((s) => ({
       drawingStrokes: s.drawingStrokes.filter((st) => st.source !== source),
     }));
   },
 
   addStickyNote: (note) => {
-    get().pushHistory("Добавление заметки");
+    get().pushHistory(t("Добавление заметки"));
     set((s) => ({ stickyNotes: [...s.stickyNotes, note] }));
   },
 
   updateStickyNote: (id, updates, opts) => {
     if (!opts?.silent) {
-      get().pushHistory("Изменение заметки", { key: opts?.key ?? `sticky-${id}` });
+      get().pushHistory(t("Изменение заметки"), { key: opts?.key ?? `sticky-${id}` });
     }
     set((s) => ({
       stickyNotes: s.stickyNotes.map((n) => n.id === id ? { ...n, ...updates } : n),
@@ -1262,39 +1391,48 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   },
 
   removeStickyNote: (id) => {
-    get().pushHistory("Удаление заметки");
+    get().pushHistory(t("Удаление заметки"));
     set((s) => ({
       stickyNotes: s.stickyNotes.filter((n) => n.id !== id),
     }));
   },
 
   addMarkAnnotation: (mark) => {
-    const label = mark.tool === "highlight" ? "Выделение маркером" : mark.tool === "underline" ? "Подчёркивание" : "Зачёркивание";
+    const label = mark.tool === "highlight" ? t("Выделение маркером") : mark.tool === "underline" ? t("Подчёркивание") : t("Зачёркивание");
     get().pushHistory(label);
     set((s) => ({ markAnnotations: [...s.markAnnotations, mark] }));
   },
 
   removeMarkAnnotation: (id) => {
-    get().pushHistory("Удаление пометки");
+    get().pushHistory(t("Удаление пометки"));
     set((s) => ({
       markAnnotations: s.markAnnotations.filter((m) => m.id !== id),
     }));
   },
 
   saveSignatureTemplate: (template) => {
-    set((s) => {
-      const updated = [...s.signatureTemplates, template];
-      saveSignatureTemplatesToStorage(updated);
-      return { signatureTemplates: updated };
-    });
+    set((s) => ({ signatureTemplates: [...s.signatureTemplates, template] }));
+    // П.14: блоб шаблона сохраняется в IndexedDB (без base64 в localStorage)
+    const { imageData, ...meta } = template.fragment;
+    let blob = getRegisteredBlob(imageData);
+    if (!blob && imageData.startsWith("data:")) {
+      try {
+        blob = dataUrlToBlob(imageData);
+        registerBlobUrl(blob);
+      } catch {
+        blob = undefined;
+      }
+    }
+    if (blob) {
+      void idbPutTemplate({ id: template.id, name: template.name, createdAt: template.createdAt, blob, meta });
+    }
   },
 
   removeSignatureTemplate: (id) => {
-    set((s) => {
-      const updated = s.signatureTemplates.filter((t) => t.id !== id);
-      saveSignatureTemplatesToStorage(updated);
-      return { signatureTemplates: updated };
-    });
+    set((s) => ({
+      signatureTemplates: s.signatureTemplates.filter((tpl) => tpl.id !== id),
+    }));
+    void idbDeleteTemplate(id);
   },
 
   setSearchQuery: (query) => set({

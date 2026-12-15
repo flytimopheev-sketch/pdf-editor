@@ -9,7 +9,8 @@
     "build": "next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/",
     "start": "NODE_ENV=production bun .next/standalone/server.js 2>&1 | tee server.log",
     "lint": "eslint .",
-    "test": "bun test tests/"
+    "test": "bun test tests/",
+    "build:export": "NEXT_EXPORT=1 next build"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.14",
@@ -25,6 +26,7 @@
     "@radix-ui/react-tooltip": "^1.2.7",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
     "docx": "^9.14.0",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.2",

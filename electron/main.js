@@ -1,8 +1,8 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, protocol } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { spawn } = require("child_process");
-const net = require("net");
+const net_ = require("net");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -13,6 +13,13 @@ let SERVER_PORT = 0;
 let OCR_PORT = 0;
 const APP_DIR = path.dirname(__dirname);
 
+// ── Статический экспорт (ROADMAP п. 19) ─────────────────────────────
+// Рендерер грузится из app/ (index.html + _next) через собственный
+// протокол app:// — Node-сервер больше не нужен (минус процесс, минус порт).
+const STATIC_DIR = path.join(APP_DIR, "app");
+const INDEX_HTML = path.join(STATIC_DIR, "index.html");
+const isStaticExport = () => fs.existsSync(INDEX_HTML);
+
 // Один экземпляр приложения: повторный запуск фокусирует существующее окно
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -21,10 +28,56 @@ if (!gotSingleInstanceLock) {
 
 app.setName("Редактор PDF");
 
+// app:// — стандартный протокол (можно делать fetch из рендерера)
+protocol.registerSchemesAsPrivileged([
+  { scheme: "app", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+]);
+
+const MIME_MAP = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".wasm": "application/wasm",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".map": "application/json",
+};
+
+/** Обработка app://<host><path> → файл из app/ */
+function handleAppProtocol(request) {
+  try {
+    const u = new URL(request.url);
+    let pathname = decodeURIComponent(u.pathname);
+    if (pathname === "/" || pathname === "") pathname = "/index.html";
+    const filePath = path.normalize(path.join(STATIC_DIR, pathname));
+    // Защита от выхода за пределы каталога приложения
+    if (!filePath.startsWith(STATIC_DIR)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    const data = fs.readFileSync(filePath);
+    return new Response(data, {
+      headers: {
+        "Content-Type": MIME_MAP[path.extname(filePath).toLowerCase()] || "application/octet-stream",
+        "Cache-Control": "no-cache",
+      },
+    });
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+}
+
 /** Случайный свободный порт на loopback-интерфейсе */
 function getFreePort() {
   return new Promise((resolve, reject) => {
-    const srv = net.createServer();
+    const srv = net_.createServer();
     srv.unref();
     srv.on("error", reject);
     srv.listen(0, "127.0.0.1", () => {
@@ -68,6 +121,8 @@ function startOcrService() {
   });
 }
 
+/** Fallback: Node-сервер standalone-сборки. Используется, только если
+ *  статический экспорт отсутствует (нестандартная сборка пакета). */
 function runServer() {
   return new Promise((resolve, reject) => {
     // Electron в режиме Node (ELECTRON_RUN_AS_NODE) — отдельный node не нужен
@@ -121,7 +176,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     title: "Редактор PDF",
-    icon: path.join(APP_DIR, "app", "public", "app-icon-square.png"),
+    icon: path.join(APP_DIR, "app", "app-icon-square.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -130,24 +185,37 @@ function createWindow() {
     },
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${SERVER_PORT}`);
+  const allowedOrigin = isStaticExport()
+    ? "app://local"
+    : `http://127.0.0.1:${SERVER_PORT}`;
+  mainWindow.loadURL(
+    isStaticExport() ? "app://local/index.html" : `http://127.0.0.1:${SERVER_PORT}`
+  );
   mainWindow.setMenuBarVisibility(false);
 
   // Запрет новых окон и переходов на внешние адреса
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith(`http://127.0.0.1:${SERVER_PORT}`)) {
+    if (!url.startsWith(allowedOrigin)) {
       event.preventDefault();
     }
   });
 
   // ── «Сохранить перед закрытием»: при выходе с несохранёнными изменениями
-  // спрашиваем пользователя. Рендерер отдаёт состояние через window.__pdfEditor.
-  // Флаг closing защищает от повторного диалога/таймера, если close
-  // срабатывает несколько раз до завершения обработки.
+  // спрашиваем пользователя. Состояние рендерер присылает через IPC
+  // (renderer-save-state) — опроса executeJavaScript больше нет (п. 19).
+  // Если состояние ещё не приходило — используем резервный опрос.
   let forceClose = false;
   let closing = false;
   let savePollTimer = null;
+
+  const askUnsavedFallback = () =>
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.webContents.executeJavaScript(
+          `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
+          true
+        )
+      : Promise.resolve(false);
 
   mainWindow.on("close", (event) => {
     if (forceClose) return; // разрешённое закрытие
@@ -156,12 +224,9 @@ function createWindow() {
     closing = true;
 
     const askUnsaved = () =>
-      mainWindow && !mainWindow.isDestroyed()
-        ? mainWindow.webContents.executeJavaScript(
-            `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
-            true
-          )
-        : Promise.resolve(false);
+      rendererState.known
+        ? Promise.resolve(rendererState.hasUnsavedChanges && rendererState.hasDocument)
+        : askUnsavedFallback();
 
     askUnsaved()
       .then(async (unsaved) => {
@@ -187,7 +252,7 @@ function createWindow() {
           mainWindow.close();
         } else if (response === 0) {
           // Запускаем сохранение (диалог «Сохранить как» внутри приложения).
-          // Как только документ сохранён (hasUnsavedChanges() === false) — закрываем окно.
+          // Как только рендерер пришлёт hasUnsavedChanges: false — закрываем окно.
           mainWindow.webContents.executeJavaScript(
             `window.dispatchEvent(new CustomEvent('pdf-save'))`,
             true
@@ -200,29 +265,24 @@ function createWindow() {
               savePollTimer = null;
               return;
             }
-            mainWindow.webContents
-              .executeJavaScript(
-                `window.__pdfEditor ? window.__pdfEditor.hasUnsavedChanges() : false`,
-                true
-              )
-              .then((stillUnsaved) => {
-                if (!stillUnsaved) {
-                  if (savePollTimer) clearInterval(savePollTimer);
-                  savePollTimer = null;
-                  forceClose = true;
-                  closing = false;
-                  mainWindow.close();
-                } else if (tries > 600) {
-                  if (savePollTimer) clearInterval(savePollTimer);
-                  savePollTimer = null;
-                  closing = false; // ~5 минут — не закрываем, пользователь думает
-                }
-              })
-              .catch(() => {
-                if (savePollTimer) clearInterval(savePollTimer);
-                savePollTimer = null;
-                closing = false;
-              });
+            const stillUnsaved = rendererState.known
+              ? rendererState.hasUnsavedChanges && rendererState.hasDocument
+              : null;
+            if (stillUnsaved === false) {
+              if (savePollTimer) clearInterval(savePollTimer);
+              savePollTimer = null;
+              forceClose = true;
+              closing = false;
+              mainWindow.close();
+            } else if (stillUnsaved === null && tries > 600) {
+              if (savePollTimer) clearInterval(savePollTimer);
+              savePollTimer = null;
+              closing = false; // ~5 минут — не закрываем, пользователь думает
+            } else if (rendererState.known && tries > 600) {
+              if (savePollTimer) clearInterval(savePollTimer);
+              savePollTimer = null;
+              closing = false;
+            }
           }, 500);
         } else {
           // Отмена — снова разрешаем закрытие (следующий close начнёт заново)
@@ -252,6 +312,48 @@ function createWindow() {
 
 let pendingOpenPath = null;
 
+// ── Недавние документы (ROADMAP п. 20) ──────────────────────────────
+// Список хранится в userData/recents.json, показывается в меню
+// «Файл → Открыть недавние» и в шапке приложения (popover «Недавние»).
+const MAX_RECENTS = 10;
+
+function recentsFilePath() {
+  try {
+    return path.join(app.getPath("userData"), "recents.json");
+  } catch {
+    return null;
+  }
+}
+
+function loadRecents() {
+  const file = recentsFilePath();
+  if (!file) return [];
+  try {
+    const raw = fs.readFileSync(file, "utf8");
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter((p) => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecents(list) {
+  const file = recentsFilePath();
+  if (!file) return;
+  try {
+    fs.writeFileSync(file, JSON.stringify(list.slice(0, MAX_RECENTS), null, 2), "utf8");
+  } catch {
+    // ignore
+  }
+}
+
+function pushRecent(filePath) {
+  const list = loadRecents().filter((p) => p !== filePath);
+  list.unshift(filePath);
+  saveRecents(list);
+  createMenu(); // пересобираем меню с новым списком
+}
+
 function openPdfFromPath(filePath) {
   pendingOpenPath = null; // файл забран — таймер открытия больше не нужен
   try {
@@ -259,6 +361,7 @@ function openPdfFromPath(filePath) {
     if (!stat.isFile()) return;
     const data = fs.readFileSync(filePath);
     app.addRecentDocument(filePath); // GTK «Недавние документы»
+    pushRecent(filePath);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
@@ -302,10 +405,51 @@ function argvPdfPath(argv) {
   return null;
 }
 
+// ── IPC: OCR, недавние, память, состояние сохранения ────────────────
+
 // Меню приложения → рендерер через IPC (без executeJavaScript-хаков)
 ipcMain.handle("ensure-ocr", async () => {
   await startOcrService();
   return true;
+});
+
+/**
+ * OCR через IPC (п. 13/19): рендерер шлёт бинарный JPEG (Uint8Array),
+ * main делает HTTP-запрос в OCR-сервис на 127.0.0.1 и возвращает JSON.
+ * Никаких промежуточных base64-копий.
+ */
+ipcMain.handle("ocr-image", async (_event, bytes) => {
+  await startOcrService();
+  const body = Buffer.from(bytes);
+  const res = await fetch(`http://127.0.0.1:${OCR_PORT}/ocr`, {
+    method: "POST",
+    headers: { "Content-Type": "image/jpeg" },
+    body,
+    signal: AbortSignal.timeout(280_000),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error((data && data.error) || `OCR HTTP ${res.status}`);
+  }
+  return data;
+});
+
+// Список недавних документов для UI
+ipcMain.handle("get-recents", () => {
+  return loadRecents().map((p) => ({
+    path: p,
+    name: path.basename(p),
+    dir: path.dirname(p),
+  }));
+});
+
+// Открыть документ из списка недавних (файл читает main — sandbox рендерера)
+ipcMain.handle("open-recent", (_event, filePath) => {
+  if (typeof filePath === "string" && fs.existsSync(filePath)) {
+    openPdfFromPath(filePath);
+    return true;
+  }
+  return false;
 });
 
 // Рендерер забирает файл, переданный при запуске (раньше загрузки обработчика)
@@ -322,12 +466,54 @@ ipcMain.handle("consume-pending-file", () => {
   }
 });
 
+// ── Состояние сохранения (п. 19): вместо опроса executeJavaScript ──
+let rendererState = { known: false, hasDocument: false, hasUnsavedChanges: false };
+
+ipcMain.on("renderer-save-state", (_event, state) => {
+  if (state && typeof state === "object") {
+    rendererState = {
+      known: true,
+      hasDocument: !!state.hasDocument,
+      hasUnsavedChanges: !!state.hasUnsavedChanges,
+    };
+  }
+});
+
+// ── Метрики памяти (п. 18): окно диагностики в рендерере ────────────
+ipcMain.handle("get-memory-metrics", () => {
+  let metrics = [];
+  try {
+    metrics = app.getAppMetrics();
+  } catch {}
+  return {
+    metrics,
+    process: {
+      rss: process.memoryUsage().rss,
+      heapUsed: process.memoryUsage().heapUsed,
+      heapTotal: process.memoryUsage().heapTotal,
+      external: process.memoryUsage().external,
+      arrayBuffers: process.memoryUsage().arrayBuffers,
+      uptime: Math.round(process.uptime()),
+      versions: { electron: process.versions.electron, node: process.versions.node },
+    },
+  };
+});
+
 function createMenu() {
   const send = (action) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("menu-action", action);
     }
   };
+  // Недавние документы в меню (п. 20)
+  const recents = loadRecents();
+  const recentItems = recents.length
+    ? recents.map((p) => ({
+        label: path.basename(p),
+        toolTip: p,
+        click: () => openPdfFromPath(p),
+      }))
+    : [{ label: "Нет недавних документов", enabled: false }];
   const template = [
     {
       label: "Файл",
@@ -341,6 +527,10 @@ function createMenu() {
           label: "Добавить PDF (склеить)",
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => send("append"),
+        },
+        {
+          label: "Открыть недавние",
+          submenu: recentItems,
         },
         { type: "separator" },
         {
@@ -387,6 +577,10 @@ function createMenu() {
           label: "О программе",
           click: () => send("about"),
         },
+        {
+          label: "Память (диагностика)",
+          click: () => send("memory-metrics"),
+        },
       ],
     },
   ];
@@ -397,11 +591,18 @@ function createMenu() {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   try {
-    SERVER_PORT = await getFreePort();
     OCR_PORT = await getFreePort();
-    console.log("[main] Порты: сервер", SERVER_PORT, "· OCR", OCR_PORT);
+    console.log("[main] Режим:", isStaticExport() ? "статический экспорт (app://)" : "standalone-сервер", "· OCR порт", OCR_PORT);
     await startOcrService();
-    await runServer();
+
+    if (isStaticExport()) {
+      // П.19: статический экспорт — без Node-сервера
+      protocol.handle("app", handleAppProtocol);
+    } else {
+      SERVER_PORT = await getFreePort();
+      await runServer();
+    }
+
     createMenu();
     createWindow();
     // Открытие файла из аргументов запуска (двойной клик по .pdf, xdg-open).

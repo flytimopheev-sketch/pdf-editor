@@ -5,8 +5,12 @@
  * запускается из electron/main.js через ELECTRON_RUN_AS_NODE,
  * поэтому в системе не требуется ни bun, ни node.
  *
- * POST /ocr  { image: dataURL }
+ * POST /ocr  { image: dataURL }  или  raw-тело image/* (бинарный режим)
  *   → { words: [{ text, x0, y0, x1, y1, confidence }], text }
+ *
+ * Бинарный режим (ROADMAP п. 13): клиент присылает JPEG как есть
+ * (Content-Type: image/*), Buffer уходит прямо в tesseract.recognize —
+ * без декодирования base64 и промежуточных копий строки.
  *
  * Языковые модели: <APP_DIR>/app/ocr-data (rus + eng), полностью офлайн.
  */
@@ -58,11 +62,9 @@ function getWorker() {
   return workerPromise;
 }
 
-async function recognizeDataUrl(dataUrl) {
+async function recognizeImageBytes(bytes) {
   armIdleTimer();
   const worker = await getWorker();
-  const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, "");
-  const bytes = Buffer.from(base64, "base64");
   console.log("[ocr-service] recognize: bytes=", bytes.length);
 
   const { data } = await worker.recognize(bytes);
@@ -124,6 +126,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === "POST" && req.url === "/ocr") {
+    const isRawImage = (req.headers["content-type"] || "").startsWith("image/");
     let chunks = [];
     let size = 0;
     req.on("data", (c) => {
@@ -136,13 +139,25 @@ const server = http.createServer((req, res) => {
     });
     req.on("end", async () => {
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-        const image = body && body.image;
-        if (typeof image !== "string" || !image.startsWith("data:image/")) {
-          sendJson(400, { error: "Ожидается dataURL изображения в поле image" });
-          return;
+        let imageBytes;
+        if (isRawImage) {
+          // Бинарный режим: тело — само изображение, без base64
+          imageBytes = Buffer.concat(chunks);
+          if (imageBytes.length === 0) {
+            sendJson(400, { error: "Пустое тело запроса" });
+            return;
+          }
+        } else {
+          // Обратная совместимость: JSON { image: dataURL }
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          const image = body && body.image;
+          if (typeof image !== "string" || !image.startsWith("data:image/")) {
+            sendJson(400, { error: "Ожидается dataURL изображения в поле image" });
+            return;
+          }
+          imageBytes = Buffer.from(image.replace(/^data:image\/\w+;base64,/, ""), "base64");
         }
-        const result = await recognizeDataUrl(image);
+        const result = await recognizeImageBytes(imageBytes);
         sendJson(200, result);
       } catch (err) {
         console.error("[ocr-service] ошибка распознавания:", err);

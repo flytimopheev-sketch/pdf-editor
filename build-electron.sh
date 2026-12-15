@@ -14,32 +14,48 @@ PACKAGE_NAME="$APP_NAME-$VERSION-$ARCH"
 PACKAGE_DIR="$BUILD_DIR/$PACKAGE_NAME"
 echo "Версия из package.json: $VERSION"
 
-echo "[1/4] Building Next.js standalone..."
-# bun, если доступен (локальная сборка / CI), иначе npx next build
-if command -v bun >/dev/null 2>&1; then
-  (cd "$PROJECT_DIR" && bun run build)
-elif [ -x /usr/local/bin/bun ]; then
-  (cd "$PROJECT_DIR" && /usr/local/bin/bun run build)
-else
-  (cd "$PROJECT_DIR" && npx next build && cp -r .next/static .next/standalone/.next/ && cp -r public .next/standalone/)
+echo "[1/4] Building Next.js static export (п.19 ROADMAP: без Node-сервера)..."
+# Статический экспорт: API-маршруты (нужны только веб-версии) временно
+# убираются — POST-роуты несовместимы с output: 'export'.
+API_DIR="$PROJECT_DIR/src/app/api"
+API_BAK="$PROJECT_DIR/.api-hidden-for-export"
+restore_api() {
+  if [ -d "$API_BAK" ]; then
+    mv "$API_BAK" "$API_DIR"
+  fi
+}
+trap restore_api EXIT INT TERM
+if [ -d "$API_DIR" ]; then
+  mv "$API_DIR" "$API_BAK"
 fi
 
-# Вычищаем sourcemap'ы из production-сборки (п.18 ROADMAP)
-find "$PROJECT_DIR/.next/standalone" -name "*.map" -type f -delete 2>/dev/null || true
+BUILD_OK=0
+if command -v bun >/dev/null 2>&1; then
+  (cd "$PROJECT_DIR" && NEXT_EXPORT=1 bun run build:export) && BUILD_OK=1
+elif [ -x /usr/local/bin/bun ]; then
+  (cd "$PROJECT_DIR" && NEXT_EXPORT=1 /usr/local/bin/bun run build:export) && BUILD_OK=1
+else
+  (cd "$PROJECT_DIR" && NEXT_EXPORT=1 npx next build) && BUILD_OK=1
+fi
+restore_api
+trap - EXIT INT TERM
+if [ "$BUILD_OK" -ne 1 ] || [ ! -f "$PROJECT_DIR/out/index.html" ]; then
+  echo "  ERROR: статическая сборка не удалась (out/index.html не найден)"
+  exit 1
+fi
 
 echo "[2/4] Setting up Electron package..."
 rm -rf "$BUILD_DIR"
 mkdir -p "$PACKAGE_DIR/app"
 mkdir -p "$PACKAGE_DIR/electron"
 
-# Copy the standalone Next.js build
-cp -r "$PROJECT_DIR/.next/standalone/." "$PACKAGE_DIR/app/"
-cp -r "$PROJECT_DIR/.next/static" "$PACKAGE_DIR/app/.next/" 2>/dev/null || true
-cp -r "$PROJECT_DIR/public" "$PACKAGE_DIR/app/" 2>/dev/null || true
+# Copy the static export (out/: index.html + _next + публичные файлы)
+cp -r "$PROJECT_DIR/out/." "$PACKAGE_DIR/app/"
 
 # Дедупликация иконок (п.20 ROADMAP): hicolor-набор в app/public/icons
-# дублирует icons/ пакета — в рантайме он не нужен
-rm -rf "$PACKAGE_DIR/app/public/icons" 2>/dev/null || true
+# дублирует icons/ пакета — в рантайме он не нужен. В статическом экспорте
+# public-файлы уже скопированы в корень app/ — убираем дублирующую вложенную папку.
+rm -rf "$PACKAGE_DIR/app/public" 2>/dev/null || true
 
 # ── OCR-сервис (поиск по сканам) ───────────────────────────────────
 # Node-совместимый сервер → app/ocr-service.js (запускается из main.js через ELECTRON_RUN_AS_NODE)
@@ -73,8 +89,7 @@ if [ -d "$CORE_DIR" ]; then
   echo "  tesseract.js-core: $(ls "$CORE_DIR" | tr '\n' ' ')"
 fi
 
-# Sourcemap'ы (п.18 ROADMAP): чистим весь app-каталог — .next/static копируется
-# после чистки standalone, а node_modules-пакеты (tesseract.js) кладут свои карты
+# Sourcemap'ы: чистим весь app-каталог (в _next попадают карты инструментальных чанков)
 find "$PACKAGE_DIR/app" -name "*.map" -type f -delete 2>/dev/null || true
 
 # Copy Electron files
