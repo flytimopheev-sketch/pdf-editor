@@ -50,9 +50,9 @@ jobs:
         run: |
           VERSION=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
           mkdir -p release
-          cp "dist-electron/pdf-editor-${VERSION}-x86_64.tar.gz" release/ 2>/dev/null || true
-          cp pdf-editor-"${VERSION}"-1.el8.x86_64.rpm release/ 2>/dev/null || true
-          # резервный глоб-паттерн на случай иного релиза
+          # build-electron.sh кладёт tar.gz в корень проекта, RPM — тоже в корень
+          cp "pdf-editor-${VERSION}-x86_64.tar.gz" release/
+          cp "pdf-editor-${VERSION}-1.el8.x86_64.rpm" release/
           ls -la release/
           cd release
           sha256sum *.tar.gz *.rpm > SHA256SUMS.txt
