@@ -1,5 +1,5 @@
 Name:           pdf-editor
-Version:        2.0.5
+Version:        %{?version}%{!?version:2.0.6}
 Release:        1%{?dist}
 Summary:        Редактор PDF — редактор PDF-документов для РЕД ОС
 License:        MIT

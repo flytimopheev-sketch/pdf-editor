@@ -7,6 +7,15 @@
 const pageBitmapCache = new Map<string, ImageBitmap>();
 const MAX_CACHE_SIZE = 10;
 
+/** Освободить битмап (close() возвращает память ImageBitmap) */
+function closeBitmap(bitmap: ImageBitmap | undefined): void {
+  try {
+    bitmap?.close?.();
+  } catch {
+    // битмап мог быть уже закрыт — не критично
+  }
+}
+
 export function pageCacheKey(
   source: string,
   docVersion: number,
@@ -23,9 +32,12 @@ export function getCachedBitmap(key: string): ImageBitmap | null {
 
 export function setCachedBitmap(key: string, bitmap: ImageBitmap): void {
   if (pageBitmapCache.size >= MAX_CACHE_SIZE) {
-    // Evict oldest entry (first key)
+    // Evict oldest entry (first key) и освобождаем её битмап
     const firstKey = pageBitmapCache.keys().next().value;
-    if (firstKey) pageBitmapCache.delete(firstKey);
+    if (firstKey) {
+      closeBitmap(pageBitmapCache.get(firstKey));
+      pageBitmapCache.delete(firstKey);
+    }
   }
   pageBitmapCache.set(key, bitmap);
 }
@@ -34,9 +46,15 @@ export function setCachedBitmap(key: string, bitmap: ImageBitmap): void {
 export function invalidatePageCache(source?: string): void {
   if (source) {
     for (const key of pageBitmapCache.keys()) {
-      if (key.startsWith(source + ":")) pageBitmapCache.delete(key);
+      if (key.startsWith(source + ":")) {
+        closeBitmap(pageBitmapCache.get(key));
+        pageBitmapCache.delete(key);
+      }
     }
   } else {
+    for (const bitmap of pageBitmapCache.values()) {
+      closeBitmap(bitmap);
+    }
     pageBitmapCache.clear();
   }
 }

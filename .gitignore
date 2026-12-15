@@ -68,3 +68,6 @@ server.log
 db/custom.db*
 /worklog.md
 /package-lock.json
+# RPM build tree (rpmbuild topdir)
+.rpm-top/
+/.rpm-top/

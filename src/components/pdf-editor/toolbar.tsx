@@ -1438,6 +1438,14 @@ export function Toolbar() {
             onClick={handleSave}
             disabled={!pdfFile}
           />
+          <ToolButton
+            icon={<FileX2 className="w-3.5 h-3.5" />}
+            label="Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)"
+            colorGroup="file"
+            variant="destructive"
+            onClick={() => window.dispatchEvent(new CustomEvent('pdf-close-document'))}
+            disabled={!pdfFile}
+          />
           <Popover>
             <PopoverTrigger asChild>
               <button
@@ -1549,6 +1557,8 @@ export function Toolbar() {
             active={activeTool === 'pen'}
             onClick={() => setActiveTool('pen')}
           />
+          {/* Настройки пера и ластика — рядом с пером и ластиком */}
+          <PenEraserSettings />
           {/* Кисти в стиле Photoshop: используют толщину пера из настроек */}
           <ToolButton
             icon={<Sun className="w-3.5 h-3.5" />}
@@ -1574,7 +1584,6 @@ export function Toolbar() {
             onClick={() => setActiveTool('smooth')}
             disabled={!pdfFile}
           />
-          <PenEraserSettings />
           <ToolButton
             icon={<Highlighter className="w-3.5 h-3.5" />}
             label="Выделение (H)"
@@ -1791,7 +1800,7 @@ export function Toolbar() {
           {/* ── 19. Export ───────────────────────────────────────── */}
           <ToolButton
             icon={<Printer className="w-3.5 h-3.5" />}
-            label="Печать текущей страницы"
+            label="Печать — предпросмотр всех страниц (или выбранных)"
             colorGroup="export"
             onClick={() => window.dispatchEvent(new CustomEvent('pdf-print'))}
             disabled={!pdfFile}

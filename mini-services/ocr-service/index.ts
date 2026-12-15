@@ -105,6 +105,8 @@ async function recognizeDataUrl(dataUrl: string): Promise<{ words: OcrWordBox[];
 
 Bun.serve({
   port: PORT,
+  // Только loopback: OCR-сервис недоступен из сети
+  hostname: "127.0.0.1",
   async fetch(req) {
     const url = new URL(req.url);
 

@@ -1464,30 +1464,41 @@ async function deleteBlankPages() {
   }
 }
 
-/** Печать: готовит картинку текущей страницы для предпросмотра (внутри приложения,
- *  без новых окон — в Electron window.open создаёт отдельное окно Electron) */
-async function renderPrintPreview(): Promise<string | null> {
+/** Печать: рендерит ВСЕ выбранные страницы (или весь документ) для предпросмотра.
+ *  Страницы собираются по одной в dataURL (canvas освобождается после каждой),
+ *  учитываются и пользовательский поворот, и /Rotate метаданные страницы. */
+async function renderPrintPreview(
+  onPageDone?: (done: number, total: number) => void
+): Promise<string[] | null> {
   const s = usePdfEditorStore.getState();
-  const { pdfJsDoc, currentPage, pageRotations } = s;
-  if (!pdfJsDoc) return null;
+  if (!s.pdfJsDoc) return null;
+  const { pages } = getExportPages(s);
+  if (pages.length === 0) return null;
 
+  const results: string[] = [];
   try {
-    const rotation = ((pageRotations[currentPage] || 0) % 360 + 360) % 360;
-    const page = await pdfJsDoc.getPage(currentPage);
-    // Учитываем /Rotate метаданные страницы
-    const totalRotation = (((page.rotate || 0) + rotation) % 360 + 360) % 360;
-    const scale = 2;
-    const viewport = page.getViewport({ scale, rotation: totalRotation });
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
-
-    return canvas.toDataURL("image/png");
+    for (let i = 0; i < pages.length; i++) {
+      const pageNum = pages[i];
+      const rotation = ((s.pageRotations[pageNum] || 0) % 360 + 360) % 360;
+      const page = await s.pdfJsDoc.getPage(pageNum);
+      // Учитываем /Rotate метаданные страницы
+      const totalRotation = (((page.rotate || 0) + rotation) % 360 + 360) % 360;
+      const scale = 2;
+      const viewport = page.getViewport({ scale, rotation: totalRotation });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+      results.push(canvas.toDataURL("image/jpeg", 0.92));
+      canvas.width = 0;
+      canvas.height = 0;
+      onPageDone?.(i + 1, pages.length);
+    }
+    return results;
   } catch (err) {
     console.error("Ошибка печати:", err);
     return null;
@@ -1507,7 +1518,10 @@ export default function HomePage() {
 
   const isDragging = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [printPreviewUrl, setPrintPreviewUrl] = useState<string | null>(null);
+  const [printPreviewPages, setPrintPreviewPages] = useState<string[] | null>(null);
+  const printPreviewBusyRef = useRef(false);
+  const [printPreviewBusy, setPrintPreviewBusy] = useState(false);
+  const [printPreviewProgress, setPrintPreviewProgress] = useState(0);
   const [activeTheme, setActiveTheme] = useState<string>(() => {
     if (typeof window === "undefined") return "light";
     try {
@@ -1557,6 +1571,7 @@ export default function HomePage() {
         typeLabel: "PDF документ",
         scopeHint: `все слои изменений будут вшиты в PDF · ${s.totalPages} стр.`,
         getBlob: () => buildPdfBlob("primary"),
+        onSaved: () => usePdfEditorStore.getState().markSaved(),
       });
     };
     const handleSaveSecondary = () => {
@@ -1587,8 +1602,21 @@ export default function HomePage() {
     const handleCrop = () => autoCropCurrentPage();
     const handleAutoCorrect = () => autoCorrectCurrentPage();
     const handlePrintEv = async () => {
-      const url = await renderPrintPreview();
-      if (url) setPrintPreviewUrl(url);
+      if (printPreviewBusyRef.current) return;
+      printPreviewBusyRef.current = true;
+      setPrintPreviewBusy(true);
+      setPrintPreviewProgress(0);
+      const pages = await renderPrintPreview((done, total) => setPrintPreviewProgress(total > 0 ? Math.round((done / total) * 100) : 0));
+      setPrintPreviewBusy(false);
+      printPreviewBusyRef.current = false;
+      if (pages && pages.length > 0) setPrintPreviewPages(pages);
+    };
+    // Закрытие документа (кнопка тулбара, меню Electron, Ctrl+W)
+    const handleCloseDocumentEv = () => {
+      const s = usePdfEditorStore.getState();
+      if (!s.pdfFile) return;
+      if (s.hasUnsavedChanges && !confirm("Закрыть документ без сохранения?\n\nНесохранённые изменения будут потеряны.")) return;
+      s.closeDocument();
     };
     const handleExportImage = (e: Event) => {
       const format = (e as CustomEvent).detail?.format === "jpg" ? "jpg" : "png";
@@ -1638,6 +1666,7 @@ export default function HomePage() {
     const handleCropToSelectionEv = () => cropToSelection();
 
     window.addEventListener("pdf-save", handleSave);
+    window.addEventListener("pdf-close-document", handleCloseDocumentEv);
     window.addEventListener("pdf-save-secondary", handleSaveSecondary);
     window.addEventListener("pdf-compress", handleCompress);
     window.addEventListener("pdf-autocrop", handleCrop);
@@ -1650,6 +1679,7 @@ export default function HomePage() {
     window.addEventListener("pdf-crop-to-selection", handleCropToSelectionEv);
     return () => {
       window.removeEventListener("pdf-save", handleSave);
+      window.removeEventListener("pdf-close-document", handleCloseDocumentEv);
       window.removeEventListener("pdf-save-secondary", handleSaveSecondary);
       window.removeEventListener("pdf-compress", handleCompress);
       window.removeEventListener("pdf-autocrop", handleCrop);
@@ -1670,6 +1700,19 @@ export default function HomePage() {
         "pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url
       ).toString();
     });
+  }, []);
+
+  // Мост для Electron-главного процесса: проверка несохранённых изменений при закрытии окна
+  useEffect(() => {
+    (window as unknown as { __pdfEditor?: unknown }).__pdfEditor = {
+      hasUnsavedChanges: () => usePdfEditorStore.getState().hasUnsavedChanges,
+      hasDocument: () => !!usePdfEditorStore.getState().pdfFile,
+      save: () => window.dispatchEvent(new CustomEvent("pdf-save")),
+      version: appPackage.version,
+    };
+    return () => {
+      delete (window as unknown as { __pdfEditor?: unknown }).__pdfEditor;
+    };
   }, []);
 
   const goToPage = (p: number) => { if (p >= 1 && p <= totalPages) setCurrentPage(p); };
@@ -1847,7 +1890,7 @@ export default function HomePage() {
                   ))}
                 </div>
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-                  <p className="text-[10px] text-slate-400">Для РЕД ОС (x86_64) · 2025</p>
+                  <p className="text-[10px] text-slate-400">Для РЕД ОС (x86_64) · {new Date().getFullYear()}</p>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
                       Лицензия MIT
@@ -2071,32 +2114,43 @@ export default function HomePage() {
       {/* Диалог «Сохранить как» — спрашивает имя/место перед сохранением и экспортом */}
       <SaveAsDialog />
 
-      {/* Предпросмотр печати — внутри приложения, без новых окон */}
-      <Dialog open={!!printPreviewUrl} onOpenChange={(o) => { if (!o) setPrintPreviewUrl(null); }}>
+      {/* Предпросмотр печати — внутри приложения, без новых окон. Все страницы сразу. */}
+      <Dialog open={!!printPreviewPages || printPreviewBusy} onOpenChange={(o) => { if (!o && !printPreviewBusy) setPrintPreviewPages(null); }}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
-            <DialogTitle>Предпросмотр печати — страница {currentPage}</DialogTitle>
+            <DialogTitle>
+              Предпросмотр печати — {printPreviewPages ? `${printPreviewPages.length} ${printPreviewPages.length === 1 ? "страница" : "стр."}` : "подготовка..."}
+            </DialogTitle>
             <DialogDescription className="sr-only">
-              Просмотр страницы перед печатью. Нажмите «Печать» для отправки на принтер.
+              Просмотр страниц перед печатью. Нажмите «Печать» для отправки на принтер.
             </DialogDescription>
           </DialogHeader>
-          <div className="max-h-[58vh] overflow-auto rounded-lg bg-slate-100 p-4 flex items-center justify-center">
-            {printPreviewUrl && (
-              <img
-                src={printPreviewUrl}
-                alt="Предпросмотр печати"
-                className="max-w-full max-h-[52vh] bg-white shadow-lg"
-              />
+          <div className="max-h-[58vh] overflow-y-auto rounded-lg bg-slate-100 p-4 flex flex-col items-center gap-4">
+            {printPreviewBusy ? (
+              <div className="flex flex-col items-center gap-3 py-12">
+                <div className="h-10 w-10 rounded-full border-4 border-emerald-200 border-t-emerald-500 animate-spin" />
+                <p className="text-sm font-medium text-slate-600">Рендер страниц... {printPreviewProgress}%</p>
+              </div>
+            ) : (
+              printPreviewPages?.map((url, i) => (
+                <img
+                  key={i}
+                  src={url}
+                  alt={`Предпросмотр печати — страница ${i + 1}`}
+                  className="max-w-full bg-white shadow-lg"
+                />
+              ))
             )}
           </div>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setPrintPreviewUrl(null)}>
+            <Button variant="outline" onClick={() => setPrintPreviewPages(null)} disabled={printPreviewBusy}>
               Закрыть
             </Button>
             <Button
               className="bg-emerald-600 hover:bg-emerald-700 text-white"
+              disabled={!printPreviewPages || printPreviewBusy}
               onClick={() => {
-                if (!printPreviewUrl) return;
+                if (!printPreviewPages) return;
                 const iframe = document.createElement("iframe");
                 iframe.style.position = "fixed";
                 iframe.style.right = "0";
@@ -2108,16 +2162,19 @@ export default function HomePage() {
                 document.body.appendChild(iframe);
                 const doc = iframe.contentWindow?.document;
                 if (doc) {
+                  const images = printPreviewPages
+                    .map((url, i) => `<img src="${url}" style="display:block;width:100%;margin:0 auto;${i < printPreviewPages.length - 1 ? "page-break-after:always;" : ""}"/>`)
+                    .join("");
                   doc.open();
                   doc.write(
-                    `<html><head><title>Печать</title><style>@page{margin:10mm}body{margin:0}img{max-width:100%;max-height:96vh;object-fit:contain}</style></head><body><img src="${printPreviewUrl}" onload="window.focus();window.print();"/></body></html>`
+                    `<html><head><title>Печать</title><style>@page{margin:10mm}body{margin:0}img{max-width:100%}</style></head><body>${images}<script>window.onload=function(){window.focus();window.print();}<\/script></body></html>`
                   );
                   doc.close();
                 }
-                setTimeout(() => { iframe.remove(); }, 60000);
+                setTimeout(() => { iframe.remove(); }, 120000);
               }}
             >
-              <Printer className="h-4 w-4 mr-1" /> Печать
+              <Printer className="h-4 w-4 mr-1" /> Печать всех страниц
             </Button>
           </DialogFooter>
         </DialogContent>

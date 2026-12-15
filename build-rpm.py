@@ -8,6 +8,7 @@
 Требует rpmbuild в PATH (в РЕД ОС: dnf install rpm-build).
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ def main() -> int:
         return 1
 
     # Дерево сборки rpmbuild
-    for sub in ("BUILD", "RPMS", "SRPMS", "SOURCES", "TMP"):
+    for sub in ("BUILD", "RPMS", "SRPMS", "SOURCES", "TMP", "BUILDROOT", "RPMDB"):
         (TOPDIR / sub).mkdir(parents=True, exist_ok=True)
 
     # Исходный tarball (верхний каталог = pdf-editor-<версия>)
@@ -54,7 +55,9 @@ def main() -> int:
         "rpmbuild", "-bb",
         # Поддержка окружений без системного /usr/lib/rpm (rcfile из локального набора)
         "--rcfile", "/tmp/rpmtool/root/usr/lib/rpm/rpmrc",
+        "--macros", "/tmp/rpmtool/root/usr/lib/rpm/macros",
         "--define", f"_topdir {TOPDIR}",
+        "--define", f"_dbpath {TOPDIR}/RPMDB",
         "--define", f"_buildrootdir {TOPDIR}/BUILDROOT",
         "--define", f"buildroot {TOPDIR}/BUILDROOT/%{{NAME}}-%{{VERSION}}-%{{RELEASE}}.%{{_arch}}",
         "--define", f"_rpmconfigdir /tmp/rpmtool/root/usr/lib/rpm",
@@ -94,7 +97,18 @@ def main() -> int:
         "--define", "_build_platform x86_64-redhat-linux",
         str(SPEC),
     ]
-    result = subprocess.run(cmd)
+    result = subprocess.run(
+        cmd,
+        env={
+            **os.environ,
+            # rpmuncompress и другие хелперы ищут конфиг в /usr/lib/rpm —
+            # направляем их в локальный набор (сборка без root)
+            "RPM_CONFIGDIR": "/tmp/rpmtool/root/usr/lib/rpm",
+            "LD_LIBRARY_PATH": "/tmp/rpmtool/root/usr/lib/x86_64-linux-gnu"
+            + (":" + os.environ["LD_LIBRARY_PATH"] if os.environ.get("LD_LIBRARY_PATH") else ""),
+            "PATH": "/tmp/rpmtool/root/usr/bin:" + os.environ.get("PATH", ""),
+        },
+    )
     if result.returncode != 0:
         print("ОШИБКА: rpmbuild завершился с ошибкой")
         return result.returncode

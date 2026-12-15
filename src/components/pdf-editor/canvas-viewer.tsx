@@ -46,6 +46,15 @@ const STICKY_HEADER_MAP: Record<StickyNote["color"], string> = {
 };
 
 /**
+ * Убирает управляющие символы из вставляемого текста — источник «мусора»
+ * вида \u20\u (мерцающих рамок/квадратиков) при вставке выделенного текста.
+ * Перевод строки и табуляция сохраняются.
+ */
+function sanitizePastedText(raw: string): string {
+  return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
+}
+
+/**
  * Сглаживание (как «смаз» в Photoshop): размывает изображение страницы под
  * штрихом кисти. Берёт снимок «под штрихом» (страница + уже нарисованные слои),
  * блюрит его и накладывает через маску формы штриха — идемпотентно при
@@ -180,6 +189,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const [currentEraserStroke, setCurrentEraserStroke] = useState<
     Array<{ x: number; y: number }>
   >([]);
+
+  // Индикатор области кисти (ластик / перо / осветление / затемнение / сглаживание):
+  // текущая позиция мыши в пикселях канваса — рисуем круг-курсор на оверлее
+  const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
 
   // Pen / free drawing state
   const [isPenDrawing, setIsPenDrawing] = useState(false);
@@ -696,6 +709,38 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ctx.fillRect(sx, sy, sw, sh);
       ctx.restore();
     }
+
+    // --- Область кисти под курсором (ластик / осветление / затемнение / сглаживание / перо) ---
+    if (
+      brushCursor &&
+      (activeTool === "eraser" ||
+        activeTool === "pen" ||
+        activeTool === "lighten" ||
+        activeTool === "darken" ||
+        activeTool === "smooth")
+    ) {
+      const r =
+        activeTool === "eraser"
+          ? (store.eraserSize / 2) * scale
+          : (store.penWidth / 2) *
+            scale *
+            (activeTool === "lighten" || activeTool === "darken" ? 1.8 : 1);
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = "rgba(15, 118, 110, 0.9)";
+      ctx.fillStyle = "rgba(15, 118, 110, 0.10)";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(brushCursor.x, brushCursor.y, Math.max(2.5, r), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(brushCursor.x, brushCursor.y, 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(15, 118, 110, 0.9)";
+      ctx.fill();
+      ctx.restore();
+    }
   }, [
     currentPage,
     scale,
@@ -726,6 +771,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     myDrawingStrokes,
     transformFragmentRotation,
     rotation,
+    brushCursor,
   ]);
 
   // Re-render page when deps change
@@ -1062,6 +1108,19 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
   const handleMouseMove = (e: React.MouseEvent) => {
     const coords = getCanvasCoords(e);
+
+    // Область кисти следует за курсором (проверяем до ранних return'ов)
+    if (
+      activeTool === "eraser" ||
+      activeTool === "pen" ||
+      activeTool === "lighten" ||
+      activeTool === "darken" ||
+      activeTool === "smooth"
+    ) {
+      setBrushCursor({ x: coords.x, y: coords.y });
+    } else if (brushCursor) {
+      setBrushCursor(null);
+    }
 
     // Sticky note dragging
     if (stickyDragState) {
@@ -1779,7 +1838,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                 handleMouseMoveCursor(e);
               }}
               onMouseUp={handleMouseUp}
-              onMouseLeave={handleMouseUp}
+              onMouseLeave={() => {
+                handleMouseUp();
+                setBrushCursor(null);
+              }}
             />
 
             <canvas
@@ -1803,6 +1865,18 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                   type="text"
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
+                  onPaste={(e) => {
+                    const el = e.currentTarget;
+                    const raw = e.clipboardData.getData("text/plain");
+                    const clean = sanitizePastedText(raw);
+                    if (clean !== raw) {
+                      e.preventDefault();
+                      const start = el.selectionStart ?? el.value.length;
+                      const end = el.selectionEnd ?? el.value.length;
+                      el.setRangeText(clean, start, end, "end");
+                      setTextInput(el.value);
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") commitText();
                     if (e.key === "Escape") {
@@ -1930,6 +2004,18 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                     onChange={(e) =>
                       handleStickyTextChange(note.id, e.target.value)
                     }
+                    onPaste={(e) => {
+                      const el = e.currentTarget;
+                      const raw = e.clipboardData.getData("text/plain");
+                      const clean = sanitizePastedText(raw);
+                      if (clean !== raw) {
+                        e.preventDefault();
+                        const start = el.selectionStart ?? el.value.length;
+                        const end = el.selectionEnd ?? el.value.length;
+                        el.setRangeText(clean, start, end, "end");
+                        handleStickyTextChange(note.id, el.value);
+                      }
+                    }}
                     onFocus={() => setEditingStickyId(note.id)}
                     onBlur={() => {
                       // Delay to allow click events on color/delete buttons

@@ -1,5 +1,15 @@
 import { create } from "zustand";
 import { uint8ArrayToBase64, base64ToUint8Array } from "./pdf-utils";
+import { invalidatePageCache } from "./pdf-cache";
+
+/** Безопасно закрывает PDFDocumentProxy (освобождает память воркера pdf.js) */
+function destroyPdfJsDoc(doc: unknown): void {
+  try {
+    (doc as { destroy?: () => void } | null)?.destroy?.();
+  } catch {
+    // документ мог быть уже закрыт — не критично
+  }
+}
 
 export type ToolType = "select" | "text" | "eyedropper" | "crop" | "pan" | "paste" | "eraser" | "pen" | "lighten" | "darken" | "smooth" | "highlight" | "underline" | "strikethrough" | "sticky" | null;
 
@@ -196,6 +206,8 @@ export interface PdfEditorState {
   // ── Инструменты: перо и ластик ──
   penWidth: number;      // толщина пера (PDF units)
   eraserSize: number;    // размер ластика (PDF units)
+  /** Есть ли несохранённые изменения (сбрасывается после успешного «Сохранить») */
+  hasUnsavedChanges: boolean;
   // ── History ("layers") ──
   historyStack: HistoryEntry[];
   historyIndex: number;   // how many entries are applied (0..historyStack.length)
@@ -217,6 +229,10 @@ export interface PdfEditorState {
   clearHistory: () => void;
 
   loadPdf: (file: ArrayBuffer, fileName: string) => Promise<void>;
+  /** Полностью закрыть текущий документ (и второй PDF) с освобождением памяти */
+  closeDocument: () => void;
+  /** Отметить документ как сохранённый (после успешной записи файла) */
+  markSaved: () => void;
   appendImagesAsPages: (newBytes: Uint8Array, addedPages: number, firstNewPage: number) => Promise<void>;
   /** Добавить PDF-файлы в конец текущего документа (склейка) → кол-во добавленных страниц */
   appendPdfFiles: (files: File[]) => Promise<number>;
@@ -452,6 +468,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   secondaryTotalPages: 0, secondaryCurrentPage: 1, secondaryPageSelections: [], showSecondary: false,
   zoomLevel: 1.0, isProcessing: false, secondaryPanelWidth: 400,
   penWidth: 2, eraserSize: 12,
+  hasUnsavedChanges: false,
   historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
   signatureTemplates: loadSignatureTemplates(),
   searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
@@ -485,6 +502,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       historyIndex: entries.length,
       canUndo: true,
       canRedo: false,
+      hasUnsavedChanges: true,
     };
   }),
 
@@ -504,6 +522,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       canRedo: true,
       docVersion: docChanged ? s.docVersion + 1 : s.docVersion,
       selectedFragment: null,
+      hasUnsavedChanges: true,
     });
   },
 
@@ -521,6 +540,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       canRedo: s.historyIndex + 1 < s.historyStack.length,
       docVersion: docChanged ? s.docVersion + 1 : s.docVersion,
       selectedFragment: null,
+      hasUnsavedChanges: true,
     });
   },
 
@@ -555,6 +575,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
     const totalPages = doc.numPages;
     const pageOrder = Array.from({ length: totalPages }, (_, i) => i + 1);
+    const oldDoc = get().pdfJsDoc;
+    invalidatePageCache();
     set({
       pdfFile: bytes, fileName, pdfJsDoc: doc, totalPages,
       docVersion: get().docVersion + 1,
@@ -571,8 +593,37 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
       ocrResults: {}, ocrDocVersion: -1,
       historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
+      hasUnsavedChanges: false,
+    });
+    // Освобождаем прежний документ pdf.js (после успешной загрузки нового)
+    destroyPdfJsDoc(oldDoc);
+  },
+
+  closeDocument: () => {
+    const s = get();
+    destroyPdfJsDoc(s.pdfJsDoc);
+    destroyPdfJsDoc(s.secondaryPdfJsDoc);
+    invalidatePageCache();
+    set({
+      pdfFile: null, fileName: "", totalPages: 0, currentPage: 1, pdfJsDoc: null,
+      docVersion: s.docVersion + 1,
+      pageOrder: [], pageSelections: [], pageRotations: {},
+      activeTool: null, zoomLevel: 1.0,
+      textAnnotations: [], placedFragments: [], eraserStrokes: [],
+      drawingStrokes: [], stickyNotes: [], markAnnotations: [],
+      pageAdjustments: {},
+      selectedFragment: null, clipboardFragment: null,
+      secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
+      secondaryTotalPages: 0, secondaryCurrentPage: 1,
+      secondaryPageSelections: [], showSecondary: false,
+      searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
+      ocrResults: {}, ocrDocVersion: -1,
+      historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
+      hasUnsavedChanges: false,
     });
   },
+
+  markSaved: () => set({ hasUnsavedChanges: false }),
 
   /** Страницы из изображений: замена байтов документа на готовую версию
    *  (старые страницы + добавленные). Отдельный слой истории — Ctrl+Z
@@ -721,6 +772,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   openSecondaryPdf: async (file: ArrayBuffer, fileName: string) => {
     const pdfjsLib = await initPdfJs();
     const doc = await pdfjsLib.getDocument({ data: new Uint8Array(file).slice() }).promise;
+    const oldSecondary = get().secondaryPdfJsDoc;
     set({
       secondaryPdfFile: new Uint8Array(file), secondaryFileName: fileName,
       secondaryPdfJsDoc: doc, secondaryTotalPages: doc.numPages,
@@ -728,10 +780,12 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       placedFragments: get().placedFragments.filter((f) => f.source !== "secondary"),
       docVersion: get().docVersion + 1,
     });
+    destroyPdfJsDoc(oldSecondary);
   },
 
   closeSecondaryPdf: () => {
     get().pushHistory("Закрытие источника фрагментов");
+    destroyPdfJsDoc(get().secondaryPdfJsDoc);
     set({
       secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
       secondaryTotalPages: 0, secondaryCurrentPage: 1, secondaryPageSelections: [], showSecondary: false,
