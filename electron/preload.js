@@ -29,6 +29,18 @@ contextBridge.exposeInMainWorld("electronAPI", {
   /** Открыть документ из списка недавних */
   openRecentFile: (filePath) => ipcRenderer.invoke("open-recent", filePath),
 
+  /** v2.1.0: записать документ в недавние (открытие через тулбар/drag-and-drop) */
+  addRecent: (filePath) => ipcRenderer.invoke("add-recent", filePath),
+
+  /** v2.1.0: «Поделиться» — путь последнего открытого файла (или null) */
+  getLastFilePath: () => ipcRenderer.invoke("get-last-file"),
+
+  /** v2.1.0: «Поделиться» — показать файл в папке */
+  revealLastFile: (filePath) => ipcRenderer.invoke("reveal-file", filePath),
+
+  /** v2.1.0: «Файл → Выход» (с диалогом несохранённых изменений в main) */
+  quitApp: () => ipcRenderer.invoke("app-quit"),
+
   /** Метрики памяти Electron (app.getAppMetrics + process.memoryUsage) */
   getMemoryMetrics: () => ipcRenderer.invoke("get-memory-metrics"),
 

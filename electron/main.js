@@ -311,6 +311,8 @@ function createWindow() {
 // ── Открытие PDF-файлов: диалог, argv (двойной клик по файлу) и недавние ──
 
 let pendingOpenPath = null;
+// Последний открытый/сохранённый файл (для «Поделиться»: путь, показать в папке)
+let lastOpenedPath = null;
 
 // ── Недавние документы (ROADMAP п. 20) ──────────────────────────────
 // Список хранится в userData/recents.json, показывается в меню
@@ -362,6 +364,7 @@ function openPdfFromPath(filePath) {
     const data = fs.readFileSync(filePath);
     app.addRecentDocument(filePath); // GTK «Недавние документы»
     pushRecent(filePath);
+    lastOpenedPath = filePath;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
@@ -443,6 +446,42 @@ ipcMain.handle("get-recents", () => {
   }));
 });
 
+// v2.1.0: записать документ в недавние из РЕНДЕРЕРА (открытие через кнопку
+// тулбара / drag-and-drop — раньше эти пути не записывались, и кнопка
+// «Недавние» оставалась пустой — запрос пользователя v2.1.0 п.4)
+ipcMain.handle("add-recent", (_event, filePath) => {
+  if (typeof filePath !== "string" || !filePath) return false;
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    pushRecent(filePath);
+    lastOpenedPath = filePath;
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+// v2.1.0: «Поделиться» — путь последнего файла
+ipcMain.handle("get-last-file", () => lastOpenedPath);
+
+// v2.1.0: «Поделиться» — показать файл в папке (файловый менеджер)
+ipcMain.handle("reveal-file", (_event, filePath) => {
+  const p = typeof filePath === "string" && filePath ? filePath : lastOpenedPath;
+  if (p && fs.existsSync(p)) {
+    const { shell } = require("electron");
+    shell.showItemInFolder(p);
+    return true;
+  }
+  return false;
+});
+
+// v2.1.0: «Файл → Выход» (окно само спросит про несохранённые изменения —
+// обработчик close в createWindow остаётся в силе)
+ipcMain.handle("app-quit", () => {
+  app.quit();
+  return true;
+});
+
 // Открыть документ из списка недавних (файл читает main — sandbox рендерера)
 ipcMain.handle("open-recent", (_event, filePath) => {
   if (typeof filePath === "string" && fs.existsSync(filePath)) {
@@ -514,12 +553,13 @@ function createMenu() {
         click: () => openPdfFromPath(p),
       }))
     : [{ label: "Нет недавних документов", enabled: false }];
+  // v2.1.0: структура согласована со встроенной строкой меню приложения
   const template = [
     {
       label: "Файл",
       submenu: [
         {
-          label: "Открыть PDF…",
+          label: "Открыть…",
           accelerator: "CmdOrCtrl+O",
           click: () => openPdfViaDialog(),
         },
@@ -534,10 +574,16 @@ function createMenu() {
         },
         { type: "separator" },
         {
-          label: "Сохранить",
+          label: "Сохранить как…",
           accelerator: "CmdOrCtrl+S",
           click: () => send("save"),
         },
+        {
+          label: "Печать",
+          accelerator: "CmdOrCtrl+P",
+          click: () => send("print"),
+        },
+        { type: "separator" },
         {
           label: "Закрыть документ",
           accelerator: "CmdOrCtrl+W",
@@ -560,12 +606,30 @@ function createMenu() {
       ],
     },
     {
-      label: "Вид",
+      label: "Инструменты",
       submenu: [
-        { role: "reload", label: "Обновить" },
-        { role: "resetZoom", label: "Сбросить масштаб" },
-        { role: "zoomIn", label: "Увеличить" },
-        { role: "zoomOut", label: "Уменьшить" },
+        {
+          label: "Настройки панели инструментов",
+          click: () => send("settings"),
+        },
+        { type: "separator" },
+        {
+          label: "Память (диагностика)",
+          click: () => send("memory-metrics"),
+        },
+      ],
+    },
+    {
+      label: "Настройка",
+      submenu: [
+        {
+          label: "Настройки…",
+          click: () => send("settings"),
+        },
+        { type: "separator" },
+        { role: "resetZoom", label: "Сбросить масштаб окна" },
+        { role: "zoomIn", label: "Увеличить окно" },
+        { role: "zoomOut", label: "Уменьшить окно" },
         { type: "separator" },
         { role: "togglefullscreen", label: "Полный экран" },
       ],
@@ -578,8 +642,8 @@ function createMenu() {
           click: () => send("about"),
         },
         {
-          label: "Память (диагностика)",
-          click: () => send("memory-metrics"),
+          label: "Инструкция как пользоваться",
+          click: () => send("help"),
         },
       ],
     },

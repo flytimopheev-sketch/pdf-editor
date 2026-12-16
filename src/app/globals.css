@@ -442,3 +442,12 @@ html.dark * {
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover { background: var(--color-slate-400); }
+
+/* v2.1.0: компактный скроллбар вкладок документов и строки меню */
+.tabstrip-scroll {
+  scrollbar-width: thin;
+  scrollbar-height: 4px;
+}
+.tabstrip-scroll::-webkit-scrollbar {
+  height: 4px;
+}

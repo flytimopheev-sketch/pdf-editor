@@ -68,6 +68,39 @@ export interface ImageToPdfResult {
 }
 
 /**
+ * Собрать PDF-байты из изображений (без изменения состояния store).
+ * Используется «Открыть изображения…» для новой вкладки (v2.1.0).
+ */
+export async function convertImagesToPdfBytes(
+  files: File[],
+): Promise<{ bytes: Uint8Array; fileName: string; pageCount: number }> {
+  if (!files.length) throw new Error("Файлы не выбраны");
+  const doc = await PDFDocument.create();
+  for (const file of files) {
+    const { bytes, width, height } = await fileToJpegBytes(file);
+    const img = await doc.embedJpg(bytes);
+    const landscape = width > height;
+    const pageW = landscape ? A4_H : A4_W;
+    const pageH = landscape ? A4_W : A4_H;
+    const page = doc.addPage([pageW, pageH]);
+    const scale = Math.min(pageW / width, pageH / height);
+    page.drawImage(img, {
+      x: (pageW - width * scale) / 2,
+      y: (pageH - height * scale) / 2,
+      width: width * scale,
+      height: height * scale,
+    });
+  }
+  const saved = await doc.save();
+  const base = (files[0]?.name || "изображение").replace(/\.[^.]+$/, "");
+  return {
+    bytes: new Uint8Array(saved),
+    fileName: `${base || "документ"}.pdf`,
+    pageCount: files.length,
+  };
+}
+
+/**
  * Главная функция: открывает изображения как PDF.
  * Вызывается из тулбара («Открыть») и из drop-зоны на пустом экране.
  */

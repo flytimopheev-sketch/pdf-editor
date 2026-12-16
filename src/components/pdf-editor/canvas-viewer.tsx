@@ -20,6 +20,7 @@ import {
   type FlatSearchItem,
 } from "@/lib/pdf-store";
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
+import { binarizePixels, applyColorModeToPageCanvas } from "@/lib/color-mode";
 import { pageCacheKey, getCachedBitmap, setCachedBitmap } from "@/lib/pdf-cache";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
 import { useToast } from "@/hooks/use-toast";
@@ -454,10 +455,20 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
   const currentAdjustment =
     source === "primary" ? pageAdjustments[currentPage] || null : null;
+  // v2.1.0: режим цвета страницы (оттенки серого / чёрно-белое) — как CSS-фильтр.
+  // Ч/б — ТОЛЬКО grayscale в CSS (точная бинаризация выполняется в renderPage,
+  // см. applyBinarizeToCanvas) — иначе превью не совпадает с сохранением.
   const cssFilter = currentAdjustment
-    ? `brightness(${1 + currentAdjustment.brightness / 100}) contrast(${
-        1 + currentAdjustment.contrast / 100
-      })`
+    ? [
+        currentAdjustment.brightness || currentAdjustment.contrast
+          ? `brightness(${1 + currentAdjustment.brightness / 100}) contrast(${
+              1 + currentAdjustment.contrast / 100
+            })`
+          : "",
+        currentAdjustment.colorMode === "gray" ? "grayscale(1)" : "",
+      ]
+        .filter(Boolean)
+        .join(" ") || "none"
     : "none";
 
   // ---------- Preload fragment images ----------
@@ -530,6 +541,12 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         }
       }
 
+      // v2.1.0: точная бинаризация ч/б прямо в превью (CSS-контраст не даёт настоящий ч/б).
+      // Кэш хранит цветной растровый вид — бинаризуем только видимую канву.
+      if (currentAdjustment?.colorMode === "bw") {
+        applyColorModeToPageCanvas(canvas, "bw");
+      }
+
       if (overlayCanvasRef.current) {
         overlayCanvasRef.current.width = viewport.width;
         overlayCanvasRef.current.height = viewport.height;
@@ -540,7 +557,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     } finally {
       setRendering(false);
     }
-  }, [doc, currentPage, zoom, rotation, source, scale, docVersion]);
+  }, [doc, currentPage, zoom, rotation, source, scale, docVersion, currentAdjustment?.colorMode]);
 
   // ---------- Transform fragment coords between rotations ----------
   // Fragments are placed in viewport coords at a given rotation.
@@ -959,18 +976,51 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   }, [doc, currentPage, docVersion]);
 
   // П.31: «По ширине» — подгонка масштаба под ширину контейнера
+  // v2.1.0: также «Страница целиком» (pdf-fit-page) и верхняя граница 500 %
   useEffect(() => {
     if (source !== "primary") return;
+    const MAX_Z = 5;
     const onFitWidth = () => {
       const container = containerRef.current;
       if (!container || pageDims.width === 0) return;
       const available = container.clientWidth - 40;
       const needed = available / (pageDims.width * 1.5);
-      usePdfEditorStore.getState().setZoomLevel(Math.max(0.25, Math.min(3, needed)));
+      usePdfEditorStore.getState().setZoomLevel(Math.max(0.25, Math.min(MAX_Z, needed)));
+    };
+    const onFitPage = () => {
+      const container = containerRef.current;
+      if (!container || pageDims.width === 0 || pageDims.height === 0) return;
+      const availW = container.clientWidth - 40;
+      const availH = container.clientHeight - 40;
+      const needed = Math.min(
+        availW / (pageDims.width * 1.5),
+        availH / (pageDims.height * 1.5),
+      );
+      usePdfEditorStore.getState().setZoomLevel(Math.max(0.25, Math.min(MAX_Z, needed)));
     };
     window.addEventListener("pdf-fit-width", onFitWidth);
-    return () => window.removeEventListener("pdf-fit-width", onFitWidth);
-  }, [source, pageDims.width]);
+    window.addEventListener("pdf-fit-page", onFitPage);
+    return () => {
+      window.removeEventListener("pdf-fit-width", onFitWidth);
+      window.removeEventListener("pdf-fit-page", onFitPage);
+    };
+  }, [source, pageDims.width, pageDims.height]);
+
+  // v2.1.0: Ctrl + колесо мыши — плавный зум (до 500 %)
+  useEffect(() => {
+    if (source !== "primary") return;
+    const container = containerRef.current;
+    if (!container) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const st = usePdfEditorStore.getState();
+      const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+      st.setZoomLevel(st.zoomLevel * factor);
+    };
+    container.addEventListener("wheel", onWheel, { passive: false });
+    return () => container.removeEventListener("wheel", onWheel);
+  }, [source]);
 
   // Re-draw overlays when deps change
   useEffect(() => {

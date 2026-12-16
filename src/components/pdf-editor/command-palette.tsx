@@ -19,6 +19,7 @@ import {
   Droplets, Square, Trash2, FileOutput, Crop, Printer, FileDown,
   FileSpreadsheet, FileImage, ImageDown, SunMedium, SlidersHorizontal,
   Search, Signature, FileText, Eye, PencilLine, Languages, Keyboard,
+  Contrast, CircleSlash, Palette, BookOpen, Cpu as CpuIcon,
 } from "lucide-react";
 import { usePdfEditorStore } from "@/lib/pdf-store";
 import { t, useLang } from "@/lib/i18n";
@@ -71,8 +72,10 @@ export function CommandPalette() {
 
     return [
       // Файл
-      { id: "open", label: t("Открыть PDF или изображение (JPEG / PNG → PDF). Несколько PDF — откроются вместе"), group: t("Файл"), icon: <FolderOpen className="h-4 w-4" />, run: () => dispatch("pdf-open-dialog") },
+      { id: "open", label: t("Открыть PDF или изображение (JPEG / PNG → PDF). Откроется в новой вкладке"), group: t("Файл"), icon: <FolderOpen className="h-4 w-4" />, run: () => dispatch("pdf-open-dialog") },
       { id: "append", label: t("Добавить PDF — приклеить в конец текущего документа (Ctrl+Shift+O)"), group: t("Файл"), icon: <FilePlus2 className="h-4 w-4" />, shortcut: "Ctrl+Shift+O", run: () => dispatch("pdf-append") },
+      { id: "tab-next", label: `${t("Следующая вкладка")} (Ctrl+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Tab", run: () => void st().cycleTab(1) },
+      { id: "tab-prev", label: `${t("Предыдущая вкладка")} (Ctrl+Shift+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Shift+Tab", run: () => void st().cycleTab(-1) },
       { id: "save", label: t("Сохранить — вшить все слои в PDF (Ctrl+S)"), group: t("Файл"), icon: <Save className="h-4 w-4" />, shortcut: "Ctrl+S", run: () => dispatch("pdf-save"), enabled: (s) => !!s.pdfFile },
       { id: "close", label: t("Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)"), group: t("Файл"), icon: <FileX2 className="h-4 w-4" />, shortcut: "Ctrl+W", run: () => dispatch("pdf-close-document"), enabled: (s) => !!s.pdfFile },
       // История
@@ -118,6 +121,18 @@ export function CommandPalette() {
       { id: "compress", label: t("Сжать PDF (DPI)"), group: t("Экспорт и печать"), icon: <ImageDown className="h-4 w-4" />, run: () => dispatch("pdf-compress", { detail: { dpi: 150 } }), enabled: (s) => !!s.pdfFile },
       { id: "adjust", label: t("Яркость / Контраст"), group: t("Экспорт и печать"), icon: <SunMedium className="h-4 w-4" />, run: () => dispatch("pdf-manual-adjust"), enabled: (s) => !!s.pdfFile },
       { id: "auto-correct", label: t("Автокоррекция"), group: t("Экспорт и печать"), icon: <SunMedium className="h-4 w-4" />, run: () => dispatch("pdf-autocorrect"), enabled: (s) => !!s.pdfFile },
+      // v2.1.0: режимы цвета страницы
+      { id: "color-gray", label: t("Оттенки серого (текущая страница)"), group: t("Экспорт и печать"), icon: <Contrast className="h-4 w-4" />, run: () => st().setPageColorMode(st().currentPage, "gray"), enabled: (s) => !!s.pdfFile },
+      { id: "color-bw", label: t("Чёрно-белый режим (текущая страница)"), group: t("Экспорт и печать"), icon: <CircleSlash className="h-4 w-4" />, run: () => st().setPageColorMode(st().currentPage, "bw"), enabled: (s) => !!s.pdfFile },
+      { id: "color-reset", label: t("Вернуть цвет (текущая страница)"), group: t("Экспорт и печать"), icon: <Palette className="h-4 w-4" />, run: () => st().setPageColorMode(st().currentPage, null), enabled: (s) => !!s.pdfFile },
+      { id: "color-gray-all", label: t("Оттенки серого (все страницы)"), group: t("Экспорт и печать"), icon: <Contrast className="h-4 w-4" />, run: () => st().setAllPagesColorMode("gray"), enabled: (s) => !!s.pdfFile },
+      { id: "color-bw-all", label: t("Чёрно-белый режим (все страницы)"), group: t("Экспорт и печать"), icon: <CircleSlash className="h-4 w-4" />, run: () => st().setAllPagesColorMode("bw"), enabled: (s) => !!s.pdfFile },
+      { id: "color-reset-all", label: t("Вернуть цвет (все страницы)"), group: t("Экспорт и печать"), icon: <Palette className="h-4 w-4" />, run: () => st().setAllPagesColorMode(null), enabled: (s) => !!s.pdfFile },
+      // v2.1.0: окна из меню
+      { id: "settings", label: t("Настройки…"), group: t("Вид"), icon: <SlidersHorizontal className="h-4 w-4" />, run: () => dispatch("pdf-settings-dialog") },
+      { id: "help", label: t("Инструкция как пользоваться"), group: t("Вид"), icon: <BookOpen className="h-4 w-4" />, run: () => dispatch("pdf-help-dialog") },
+      { id: "about", label: t("О программе"), group: t("Вид"), icon: <FileText className="h-4 w-4" />, run: () => dispatch("pdf-about-dialog") },
+      { id: "memory", label: t("Память (диагностика)"), group: t("Вид"), icon: <CpuIcon className="h-4 w-4" />, run: () => dispatch("pdf-memory-metrics") },
       { id: "export-png", label: `${t("Экспорт страниц в изображения (ZIP)")}: PNG`, group: t("Экспорт и печать"), icon: <FileImage className="h-4 w-4" />, run: () => dispatch("pdf-export-image", { detail: { format: "png" } }), enabled: (s) => !!s.pdfFile },
       { id: "export-jpg", label: `${t("Экспорт страниц в изображения (ZIP)")}: JPG`, group: t("Экспорт и печать"), icon: <FileImage className="h-4 w-4" />, run: () => dispatch("pdf-export-image", { detail: { format: "jpg" } }), enabled: (s) => !!s.pdfFile },
       { id: "export-word", label: t("Экспорт текста в Word (.docx)"), group: t("Экспорт и печать"), icon: <FileDown className="h-4 w-4" />, run: () => dispatch("pdf-export-word"), enabled: (s) => !!s.pdfFile },

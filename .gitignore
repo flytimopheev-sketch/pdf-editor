@@ -87,3 +87,4 @@ db/custom.db*
 # Next.js static export (Electron build artifacts)
 out/
 .api-hidden-for-export/
+dev-shots/

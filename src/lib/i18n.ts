@@ -343,6 +343,135 @@ const EN: Record<string, string> = {
   "Текст скана теперь доступен для поиска": "Scanned text is now searchable",
   "Документ — скан без текстового слоя, и OCR не распознал текст. Попробуйте улучшить качество скана.":
     "The document is a scan without a text layer and OCR found no text. Try improving the scan quality.",
+
+  // ── v2.1.0: меню, вкладки, настройки, режимы цвета ──
+  "Главное меню": "Main menu",
+  "Правка": "Edit",
+  "Настройка": "Settings",
+  "Справка": "Help",
+  "Открыть…": "Open…",
+  "Открыть изображения (JPEG / PNG → PDF)": "Open images (JPEG / PNG → PDF)",
+  "Открыть недавние": "Open recent",
+  "Добавить PDF (склеить)": "Append PDF (merge)",
+  "Добавить изображения как страницы": "Add images as pages",
+  "Сохранить как…": "Save as…",
+  "Предварительный просмотр": "Print preview",
+  "Поделиться": "Share",
+  "Скопировать путь к файлу": "Copy file path",
+  "Скопировать имя файла": "Copy file name",
+  "Показать в папке": "Show in folder",
+  "Отправить по почте": "Send by email",
+  "Закрыть документ": "Close document",
+  "Выход": "Quit",
+  "Повторить": "Redo",
+  "Копировать фрагмент": "Copy fragment",
+  "Вставить фрагмент": "Paste fragment",
+  "Удалить выделенный фрагмент": "Delete selected fragment",
+  "Выделить все страницы": "Select all pages",
+  "Снять выделение страниц": "Deselect pages",
+  "Режим просмотра": "View mode",
+  "Режим редактирования": "Edit mode",
+  "Панель инструментов": "Toolbar",
+  "Открыть PDF": "Open PDF",
+  "История слоёв": "Layers history",
+  "Поворот ±90°": "Rotate ±90°",
+  "Заметки": "Sticky notes",
+  "Операции со страницами": "Page operations",
+  "Шрифт, цвет и размер текста": "Text font, color and size",
+  "Поиск по документу": "Document search",
+  "Экспорт Word / Excel": "Word / Excel export",
+  "Показать все инструменты": "Show all tools",
+  "Дополнительные инструменты": "Extra tools",
+  "Цвет страницы": "Page color",
+  "Оттенки серого": "Grayscale",
+  "Чёрно-белый режим": "Black and white",
+  "Чёрно-белый": "Black & white",
+  "Возврат цвета страницы": "Restore page color",
+  "Вернуть цвет (страница)": "Restore color (page)",
+  "Вернуть цвет (текущая страница)": "Restore color (current page)",
+  "Вернуть цвет (все страницы)": "Restore color (all pages)",
+  "Оттенки серого (текущая страница)": "Grayscale (current page)",
+  "Чёрно-белый режим (текущая страница)": "Black and white (current page)",
+  "Оттенки серого (все страницы)": "Grayscale (all pages)",
+  "Чёрно-белый режим (все страницы)": "Black and white (all pages)",
+  "Нажмите, чтобы вернуть цвет странице": "Click to restore page color",
+  "Настройки…": "Settings…",
+  "Тема, язык интерфейса и горячие клавиши": "Theme, interface language and keyboard shortcuts",
+  "Открыть список": "Open list",
+  "Русский": "Russian",
+  "English": "English",
+  "Инструкция как пользоваться": "User guide",
+  "Краткое руководство по работе с редактором PDF": "A quick guide to the PDF editor",
+  "Документ недоступен": "Document is unavailable",
+  "Файл не найден или был перемещён.": "The file was not found or has been moved.",
+  "В веб-версии откройте файл кнопкой «Открыть» — путь к файлу недоступен.":
+    "In the web version, open the file with the Open button — the file path is unavailable.",
+  "Скопировано в буфер обмена": "Copied to clipboard",
+  "Нет открытого документа": "No open document",
+  "Не удалось скопировать": "Could not copy",
+  "Доступно в приложении для РЕД ОС": "Available in the RED OS application",
+  "Файл не найден": "File not found",
+  "Сначала сохраните документ.": "Save the document first.",
+  "Веб-версия": "Web version",
+  "Просто закройте вкладку браузера.": "Just close the browser tab.",
+  "Открытые документы": "Open documents",
+  "Новый документ": "New document",
+  "Есть несохранённые изменения": "Unsaved changes",
+  "Закрыть вкладку": "Close tab",
+  "Вкладка закрыта": "Tab closed",
+  "Открыть документ в новой вкладке": "Open document in a new tab",
+  "Следующая вкладка": "Next tab",
+  "Предыдущая вкладка": "Previous tab",
+  "Документ открыт в новой вкладке": "Document opened in a new tab",
+  "Открыто вкладок: {0}": "Tabs opened: {0}",
+  "Изображения преобразованы в PDF — новая вкладка": "Images converted to PDF — new tab",
+  "Достигнут лимит вкладок": "Tab limit reached",
+  "Одновременно открыто максимум {0} документов. Закройте ненужные вкладки и попробуйте снова.":
+    "Up to {0} documents can be open at once. Close unused tabs and try again.",
+  "Масштаб": "Zoom",
+  "Страница целиком": "Fit page",
+  // Инструкция — разделы
+  "Открытие и вкладки": "Opening and tabs",
+  "Перо, ластик и фрагменты": "Pen, eraser and fragments",
+  "Сохранение, печать и экспорт": "Saving, printing and export",
+  "Меню «Файл → Открыть…» (Ctrl+O) или кнопка на панели — документ откроется в своей вкладке.":
+    "Menu File → Open… (Ctrl+O) or the toolbar button — the document opens in its own tab.",
+  "Можно открыть несколько документов: между ними удобно переходить по вкладкам или сочетанием Ctrl+Tab.":
+    "You can open several documents: switch between them via tabs or Ctrl+Tab.",
+  "JPEG и PNG превращаются в PDF автоматически — просто выберите изображения в диалоге открытия.":
+    "JPEG and PNG are converted to PDF automatically — just pick the images in the open dialog.",
+  "Недавние документы — «Файл → Открыть недавние».":
+    "Recent documents — File → Open recent.",
+  "Перетащите PDF в окно программы — он откроется в новой вкладке.":
+    "Drag a PDF into the program window — it opens in a new tab.",
+  "Инструмент «Текст» (T): щёлкните по странице и введите текст; шрифт, цвет и размер — на панели сверху.":
+    "The Text tool (T): click a page and type; font, color and size are on the top panel.",
+  "«Заметка» (N) добавляет цветной стикер — перетаскивайте его мышью.":
+    "Sticky note (N) adds a colored sticker — drag it with the mouse.",
+  "Чтобы изменить или удалить текст: щёлкните по нему и правьте, Delete — удалить.":
+    "To edit or remove text: click it and type; Delete removes it.",
+  "«Перо» (P) рисует от руки, «Ластик» (E) стирает нарисованное и маскирует фон цветом бумаги.":
+    "Pen (P) draws freehand; Eraser (E) erases drawings and masks the background with the paper color.",
+  "«Выделить фрагмент» (S) вырезает область: Ctrl+C — копировать, V — вставить в любую вкладку или страницу.":
+    "Select fragment (S) cuts an area: Ctrl+C to copy, V to paste into any tab or page.",
+  "Все действия собираются в слои истории: Ctrl+Z отменяет, Ctrl+Y возвращает; панель «История» показывает список слоёв.":
+    "Every action becomes a history layer: Ctrl+Z undo, Ctrl+Y redo; the History panel lists the layers.",
+  "Панель миниатюр слева: поворот ±90°, дублирование, удаление и перетаскивание страниц.":
+    "The thumbnail panel on the left: rotate ±90°, duplicate, delete and drag pages.",
+  "Выделите несколько страниц (или «Выделить все») — станет доступно удаление и извлечение диапазона.":
+    "Select several pages (or Select all) — delete and range extraction become available.",
+  "Поворот, яркость/контраст, «Оттенки серого» и «Чёрно-белый режим» — в меню «Инструменты» и «⋯» на панели.":
+    "Rotate, brightness/contrast, Grayscale and Black & white — in the Tools menu and the ⋯ toolbar menu.",
+  "«Сохранить» (Ctrl+S) всегда спрашивает имя и место — слои изменений вшиваются в итоговый PDF.":
+    "Save (Ctrl+S) always asks for name and location — all layers are baked into the final PDF.",
+  "Меню «Файл → Экспорт»: Word, Excel, изображения PNG/JPG (ZIP), сжатый PDF (150/200/300 DPI).":
+    "Menu File → Export: Word, Excel, PNG/JPG images (ZIP), compressed PDF (150/200/300 DPI).",
+  "«Печать» (Ctrl+P) открывает предпросмотр всех страниц перед отправкой на принтер.":
+    "Print (Ctrl+P) opens a preview of all pages before sending to the printer.",
+  "«Поделиться»: скопировать путь к файлу, показать файл в папке или написать письмо.":
+    "Share: copy the file path, show the file in the folder or compose an email.",
+  "Подсказка: полный список сочетаний клавиш — «Настройка → Настройки → Горячие клавиши», быстрые команды — Ctrl+K.":
+    "Tip: the full shortcut list is in Settings → Keyboard shortcuts; quick commands — Ctrl+K.",
 };
 
 let currentLang: Lang = "ru";

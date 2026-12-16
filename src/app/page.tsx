@@ -12,6 +12,14 @@ import { SaveAsDialog } from "@/components/pdf-editor/save-as-dialog";
 import { StatusBar } from "@/components/pdf-editor/status-bar";
 import { CommandPalette } from "@/components/pdf-editor/command-palette";
 import { ShortcutsDialog, openShortcutsDialog } from "@/components/pdf-editor/shortcuts-dialog";
+import { MenuBar } from "@/components/pdf-editor/menu-bar";
+import { TabStrip } from "@/components/pdf-editor/tab-strip";
+import { SettingsDialog } from "@/components/pdf-editor/settings-dialog";
+import { AboutDialog } from "@/components/pdf-editor/about-dialog";
+import { HelpDialog } from "@/components/pdf-editor/help-dialog";
+import { applyColorModeToPageCanvas, hasColorMode } from "@/lib/color-mode";
+import { recordRecent } from "@/lib/recents";
+import { THEMES, applyTheme, getCurrentTheme } from "@/lib/themes";
 import { requestSaveAs } from "@/lib/save-as";
 import { t, useLang, getLang, setLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -20,10 +28,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import {
-  ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
-  Clipboard, Loader2, GripVertical, X, Save,
-  Crop, SunMedium, Palette, Info, Mail, Keyboard, Printer, Check,
-  Languages, Clock, Eye, PencilLine, Cpu,
+  Clipboard, Loader2, Crop, SunMedium, Printer, Contrast, Cpu,
 } from "lucide-react";
 import appPackage from "../../package.json";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
@@ -41,37 +46,7 @@ const FONT_MAP: Record<string, string> = {
   "Comic Sans MS": "Courier",
 };
 
-/** Доступные темы оформления. id синхронизирован с CSS-классами html.theme-<id> в globals.css */
-const THEMES: Array<{ id: string; name: string; dot: string }> = [
-  { id: "light", name: "Светлая", dot: "#f1f5f9" },
-  { id: "dark", name: "Тёмная", dot: "#0f172a" },
-  { id: "ocean", name: "Океан", dot: "#0ea5e9" },
-  { id: "forest", name: "Лес", dot: "#16a34a" },
-  { id: "sunset", name: "Закат", dot: "#f97316" },
-  { id: "lavender", name: "Лаванда", dot: "#a855f7" },
-  { id: "rose", name: "Роза", dot: "#f43f5e" },
-  { id: "mint", name: "Мята", dot: "#2dd4bf" },
-  { id: "amber", name: "Янтарь", dot: "#f59e0b" },
-  { id: "cherry", name: "Вишня", dot: "#dc2626" },
-  { id: "coffee", name: "Кофе", dot: "#92400e" },
-  { id: "graphite", name: "Графит", dot: "#475569" },
-];
-
-const THEME_STORAGE_KEY = "pdf-editor-theme";
-
-/** Применить тему: убирает все theme-* классы и класс dark, ставит нужный, сохраняет выбор */
-function applyTheme(themeId: string) {
-  const classes = document.documentElement.classList;
-  for (const t of THEMES) {
-    if (t.id !== "light" && t.id !== "dark") classes.remove(`theme-${t.id}`);
-  }
-  classes.remove("dark");
-  if (themeId === "dark") classes.add("dark");
-  else if (themeId !== "light") classes.add(`theme-${themeId}`);
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, themeId);
-  } catch {}
-}
+// Темы — общий модуль src/lib/themes.ts (v2.1.0: окно «Настройки»)
 
 function hexToRgb(hex: string) {
   const r = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
@@ -470,12 +445,28 @@ async function compositePageCanvas(
   compCanvas.height = pageCanvas.height;
   const ctx = compCanvas.getContext("2d")!;
 
-  // 1. Page with brightness/contrast
-  if (adjustment && (adjustment.brightness !== 0 || adjustment.contrast !== 0)) {
-    ctx.filter = `brightness(${1 + adjustment.brightness / 100}) contrast(${1 + adjustment.contrast / 100})`;
+  // 1. Страница с яркостью/контрастом/режимом цвета (v2.1.0)
+  {
+    const filterParts: string[] = [];
+    if (adjustment) {
+      if (adjustment.brightness !== 0 || adjustment.contrast !== 0) {
+        filterParts.push(
+          `brightness(${1 + adjustment.brightness / 100}) contrast(${1 + adjustment.contrast / 100})`,
+        );
+      }
+      if (hasColorMode(adjustment.colorMode)) {
+        // Серый — точный CSS-фильтр; ч/б — приближённо (точная бинаризация ниже)
+        filterParts.push(adjustment.colorMode === "gray" ? "grayscale(1)" : "grayscale(1) contrast(8)");
+      }
+    }
+    if (filterParts.length > 0) ctx.filter = filterParts.join(" ");
   }
   ctx.drawImage(pageCanvas, 0, 0);
   ctx.filter = "none";
+  // Точная бинаризация ч/б (до наложения слоёв — подписи сохраняют цвет)
+  if (adjustment?.colorMode === "bw") {
+    applyColorModeToPageCanvas(compCanvas, "bw");
+  }
 
   // 2. Eraser strokes — маскировка цветом фона страницы (п.28),
   // interpolated for smooth coverage
@@ -1668,22 +1659,7 @@ function MemoryMetricsDialog({ open, onClose }: { open: boolean; onClose: () => 
 }
 
 /** П.21: переключатель языка интерфейса (ru/en) */
-function LangToggle() {
-  const lang = useLang();
-  const label = lang === "ru" ? "RU" : "EN";
-  return (
-    <button
-      type="button"
-      onClick={() => setLang(lang === "ru" ? "en" : "ru")}
-      title={t("Язык")}
-      aria-label={t("Язык")}
-      className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-    >
-      <Languages className="h-3 w-3" />
-      {label}
-    </button>
-  );
-}
+/** Переключатель языка был в шапке — теперь в меню «Настройка» и окне «Настройки» (v2.1.0) */
 
 export default function HomePage() {
   useLang();
@@ -1693,64 +1669,34 @@ export default function HomePage() {
   const totalPages = usePdfEditorStore((s) => s.totalPages);
   const currentPage = usePdfEditorStore((s) => s.currentPage);
   const clipboardFragment = usePdfEditorStore((s) => s.clipboardFragment);
-  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
   const pickedColor = usePdfEditorStore((s) => s.pickedColor);
   const isProcessing = usePdfEditorStore((s) => s.isProcessing);
-  const showSecondary = usePdfEditorStore((s) => s.showSecondary);
-  const secondaryTotalPages = usePdfEditorStore((s) => s.secondaryTotalPages);
-  const secondaryCurrentPage = usePdfEditorStore((s) => s.secondaryCurrentPage);
-  const secondaryFileName = usePdfEditorStore((s) => s.secondaryFileName);
-  const secondaryPanelWidth = usePdfEditorStore((s) => s.secondaryPanelWidth);
   const pageRotations = usePdfEditorStore((s) => s.pageRotations);
   const pageAdjustments = usePdfEditorStore((s) => s.pageAdjustments);
   const uiMode = usePdfEditorStore((s) => s.uiMode);
-  const setSecondaryPanelWidth = usePdfEditorStore((s) => s.setSecondaryPanelWidth);
   const clearPageAdjustment = usePdfEditorStore((s) => s.clearPageAdjustment);
-  const setUiMode = usePdfEditorStore((s) => s.setUiMode);
-  const closeSecondaryPdf = usePdfEditorStore((s) => s.closeSecondaryPdf);
-  const setSecondaryCurrentPage = usePdfEditorStore((s) => s.setSecondaryCurrentPage);
 
-  const isDragging = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [printPreviewPages, setPrintPreviewPages] = useState<string[] | null>(null);
   const printPreviewBusyRef = useRef(false);
   const [printPreviewBusy, setPrintPreviewBusy] = useState(false);
   const [printPreviewProgress, setPrintPreviewProgress] = useState(0);
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
-  const [recentFiles, setRecentFiles] = useState<Array<{ path: string; name: string; dir: string }>>([]);
+  const [helpDialogOpen, setHelpDialogOpen] = useState(false);
   const isElectron = typeof window !== "undefined" && !!(window as unknown as { electronAPI?: { isElectron?: boolean } }).electronAPI?.isElectron;
   const [activeTheme, setActiveTheme] = useState<string>(() => {
     if (typeof window === "undefined") return "light";
-    try {
-      return localStorage.getItem(THEME_STORAGE_KEY) || "light";
-    } catch {
-      return "light";
-    }
+    return getCurrentTheme();
   });
 
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    isDragging.current = true;
-    const container = containerRef.current;
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!isDragging.current || !container) return;
-      const rect = container.getBoundingClientRect();
-      const newW = rect.right - ev.clientX;
-      // Позволяем двигать панль от 200 до 80% ширины контейнера
-      setSecondaryPanelWidth(Math.max(200, Math.min(rect.width * 0.8, newW)));
+  // Тема применяется и из окна «Настройки» — синхронизируем локальное состояние
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "pdf-editor-theme" && e.newValue) setActiveTheme(e.newValue);
     };
-    const onMouseUp = () => {
-      isDragging.current = false;
-      document.removeEventListener("mousemove", onMouseMove);
-      document.removeEventListener("mouseup", onMouseUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    document.addEventListener("mousemove", onMouseMove);
-    document.addEventListener("mouseup", onMouseUp);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  }, [setSecondaryPanelWidth]);
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   // Event listeners for save / compress / crop / exports
   // Все операции с файлом на выходе проходят через диалог «Сохранить как» —
@@ -1769,18 +1715,6 @@ export default function HomePage() {
         scopeHint: `все слои изменений будут вшиты в PDF · ${s.totalPages} стр.`,
         getBlob: () => buildPdfBlob("primary"),
         onSaved: () => usePdfEditorStore.getState().markSaved(),
-      });
-    };
-    const handleSaveSecondary = () => {
-      const s = usePdfEditorStore.getState();
-      if (!s.secondaryPdfFile || !s.secondaryPdfJsDoc) return;
-      requestSaveAs({
-        title: "Сохранить PDF (источник)",
-        defaultName: `${stripPdf(s.secondaryFileName)}_редактированный.pdf`,
-        accept: { "application/pdf": [".pdf"] },
-        typeLabel: "PDF документ",
-        scopeHint: `все слои изменений будут вшиты в PDF · ${s.secondaryTotalPages} стр.`,
-        getBlob: () => buildPdfBlob("secondary"),
       });
     };
     const handleCompress = (e: Event) => {
@@ -1808,13 +1742,15 @@ export default function HomePage() {
       printPreviewBusyRef.current = false;
       if (pages && pages.length > 0) setPrintPreviewPages(pages);
     };
-    // Закрытие документа (кнопка тулбара, меню Electron, Ctrl+W)
+    // Закрытие документа (кнопка тулбара, меню, Ctrl+W) — v2.1.0: закрытие АКТИВНОЙ ВКЛАДКИ
     const handleCloseDocumentEv = () => {
       const s = usePdfEditorStore.getState();
       if (!s.pdfFile) return;
       if (s.hasUnsavedChanges && !confirm("Закрыть документ без сохранения?\n\nНесохранённые изменения будут потеряны.")) return;
-      s.closeDocument();
+      void s.closeTab(s.activeTabId);
     };
+    // «Сохранить как…» — тот же диалог (в приложении сохранение всегда с указанием имени/места)
+    const handleSaveAsEv = () => handleSave();
     const handleExportImage = (e: Event) => {
       const format = (e as CustomEvent).detail?.format === "jpg" ? "jpg" : "png";
       const s = usePdfEditorStore.getState();
@@ -1863,8 +1799,8 @@ export default function HomePage() {
     const handleCropToSelectionEv = () => cropToSelection();
 
     window.addEventListener("pdf-save", handleSave);
+    window.addEventListener("pdf-save-as", handleSaveAsEv);
     window.addEventListener("pdf-close-document", handleCloseDocumentEv);
-    window.addEventListener("pdf-save-secondary", handleSaveSecondary);
     window.addEventListener("pdf-compress", handleCompress);
     window.addEventListener("pdf-autocrop", handleCrop);
     window.addEventListener("pdf-autocorrect", handleAutoCorrect);
@@ -1876,8 +1812,8 @@ export default function HomePage() {
     window.addEventListener("pdf-crop-to-selection", handleCropToSelectionEv);
     return () => {
       window.removeEventListener("pdf-save", handleSave);
+      window.removeEventListener("pdf-save-as", handleSaveAsEv);
       window.removeEventListener("pdf-close-document", handleCloseDocumentEv);
-      window.removeEventListener("pdf-save-secondary", handleSaveSecondary);
       window.removeEventListener("pdf-compress", handleCompress);
       window.removeEventListener("pdf-autocrop", handleCrop);
       window.removeEventListener("pdf-autocorrect", handleAutoCorrect);
@@ -1952,9 +1888,13 @@ export default function HomePage() {
           window.dispatchEvent(new CustomEvent("pdf-close-document"));
           break;
         case "about":
-          document
-            .querySelector('button[aria-label={t("О программе")}]')
-            ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          window.dispatchEvent(new CustomEvent("pdf-about-dialog"));
+          break;
+        case "help":
+          window.dispatchEvent(new CustomEvent("pdf-help-dialog"));
+          break;
+        case "settings":
+          window.dispatchEvent(new CustomEvent("pdf-settings-dialog"));
           break;
       }
     });
@@ -1994,11 +1934,16 @@ export default function HomePage() {
     return unsub;
   }, []);
 
-  // ── П.18: меню «Справка → Память (диагностика)» → окно метрик
+  // ── П.18: меню «Справка → Память (диагностика)» → окно метрик; v2.1.0: Инструкция
   useEffect(() => {
     const onMemoryMetrics = () => setMemoryDialogOpen(true);
+    const onHelp = () => setHelpDialogOpen(true);
     window.addEventListener("pdf-memory-metrics", onMemoryMetrics);
-    return () => window.removeEventListener("pdf-memory-metrics", onMemoryMetrics);
+    window.addEventListener("pdf-help-dialog", onHelp);
+    return () => {
+      window.removeEventListener("pdf-memory-metrics", onMemoryMetrics);
+      window.removeEventListener("pdf-help-dialog", onHelp);
+    };
   }, []);
 
   // ── П.21: переключение языка (из палитры команд)
@@ -2011,24 +1956,8 @@ export default function HomePage() {
     return () => window.removeEventListener("pdf-toggle-lang", onToggleLang);
   }, []);
 
-  // ── П.20: список недавних документов (Electron)
-  useEffect(() => {
-    if (!isElectron) return;
-    const api = (window as unknown as {
-      electronAPI?: { getRecentFiles?: () => Promise<Array<{ path: string; name: string; dir: string }>> };
-    }).electronAPI;
-    api?.getRecentFiles?.().then((list) => setRecentFiles(list || [])).catch(() => {});
-  }, [isElectron]);
-
-  const openRecent = async (path: string) => {
-    const api = (window as unknown as {
-      electronAPI?: { openRecentFile?: (p: string) => Promise<boolean> };
-    }).electronAPI;
-    if (api?.openRecentFile) await api.openRecentFile(path);
-  };
-
-  // ── Перетаскивание PDF-файлов на окно: без документа — открыть,
-  // с открытым документом — приклеить в конец (склейка)
+  // ── Перетаскивание PDF-файлов на окно (v2.1.0): каждый PDF — в СВОЮ ВКЛАДКУ.
+  // Склейка осталась отдельной командой «Добавить PDF» (Ctrl+Shift+O / Файл → Добавить).
   useEffect(() => {
     const onDragOver = (e: DragEvent) => {
       e.preventDefault();
@@ -2040,42 +1969,27 @@ export default function HomePage() {
         (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
       );
       if (pdfs.length === 0) return;
-      const st = usePdfEditorStore.getState();
-      if (st.pdfFile) {
-        st.appendPdfFiles(pdfs).then((added) => {
-          if (added > 0) {
-            toast({
-              title: "PDF добавлены в документ",
-              description: `Склеено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
-            });
-          }
-        });
-      } else {
-        const first = pdfs[0];
-        first
-          .arrayBuffer()
-          .then(async (buffer) => {
-            await usePdfEditorStore.getState().loadPdf(buffer, first.name);
-            if (pdfs.length > 1) {
-              const added = await usePdfEditorStore
-                .getState()
-                .appendPdfFiles(pdfs.slice(1));
-              if (added > 0) {
-                toast({
-                  title: "Документы объединены",
-                  description: `Добавлено страниц: +${added} · сохранить всё вместе — Ctrl+S`,
-                });
-              }
-            }
-          })
-          .catch((err) => {
+      for (const f of pdfs) {
+        const path = (f as File & { path?: string }).path;
+        recordRecent(f.name, path || null);
+      }
+      (async () => {
+        for (const pdf of pdfs) {
+          try {
+            const buffer = await pdf.arrayBuffer();
+            await usePdfEditorStore.getState().openDocumentInTab(buffer, pdf.name);
+          } catch (err) {
             toast({
               variant: "destructive",
               title: "Не удалось открыть файл",
               description: String(err),
             });
-          });
-      }
+          }
+        }
+        toast({
+          title: pdfs.length === 1 ? "Документ открыт в новой вкладке" : `Открыто вкладок: ${pdfs.length}`,
+        });
+      })();
     };
     window.addEventListener("dragover", onDragOver);
     window.addEventListener("drop", onDrop);
@@ -2095,202 +2009,38 @@ export default function HomePage() {
 
   return (
     <div className="h-screen flex flex-col bg-slate-50" ref={containerRef}>
-      {/* ─── Header ─── */}
+      {/* ─── Header: главное меню (Файл/Правка/Инструменты/Настройка/Справка) + логотип + имя файла ─── */}
       <header
-        className="relative flex items-center justify-between px-4 py-2.5 border-b border-slate-200/60 shrink-0 overflow-hidden"
+        className="relative flex items-center justify-between gap-3 px-3 py-1.5 border-b border-slate-200/60 shrink-0 overflow-hidden"
         style={{ background: "var(--app-header-bg)" }}
       >
         {/* Decorative glow */}
         <div className="pointer-events-none absolute -top-20 left-1/3 h-40 w-80 rounded-full bg-emerald-300/15 blur-3xl" />
-        <div className="relative flex items-center gap-3">
-          {/* Logo icon — beautiful generated artwork */}
-          <div className="relative group">
-            <div className="h-10 w-10 rounded-xl overflow-hidden shadow-lg shadow-emerald-500/25 ring-1 ring-black/10 transition-transform duration-200 group-hover:scale-105">
+        <div className="relative flex items-center gap-2.5 min-w-0">
+          {/* Строка меню приложения (v2.1.0) */}
+          <MenuBar />
+          <div className="h-6 w-px bg-slate-200/80 shrink-0" aria-hidden="true" />
+          {/* Logo icon */}
+          <div className="relative group shrink-0">
+            <div className="h-8 w-8 rounded-lg overflow-hidden shadow-md shadow-emerald-500/25 ring-1 ring-black/10 transition-transform duration-200 group-hover:scale-105">
               <img src="/logo-new2.png" alt={t("Редактор PDF")} className="h-full w-full object-cover" />
             </div>
-            <div className="absolute inset-0 rounded-xl ring-1 ring-inset ring-white/25 pointer-events-none" />
+            <div className="absolute inset-0 rounded-lg ring-1 ring-inset ring-white/25 pointer-events-none" />
           </div>
-          <div className="min-w-0">
-            {/* П.8 ROADMAP: «Редактор PDF» остаётся только в заголовке окна (OS);
-                 в шапке приложения — имя открытого файла */}
+          <div className="min-w-0 hidden sm:block">
+            {/* П.8 ROADMAP: имя открытого файла; подзаголовок — страница N из M */}
             <h1
-              className="text-sm font-bold text-slate-800 tracking-tight truncate max-w-[320px]"
+              className="text-sm font-bold text-slate-800 tracking-tight truncate max-w-[280px] leading-tight"
               title={fileName || t("Редактор PDF")}
             >
               {fileName || t("Редактор PDF")}
             </h1>
-            <p className="text-[10px] text-slate-600 font-medium leading-tight hidden sm:block">
+            <p className="text-[10px] text-slate-600 font-medium leading-tight hidden md:block">
               {pdfFile ? t("Страница {0} из {1}", [String(currentPage), String(totalPages)]) : t("Профессиональное редактирование документов")}
             </p>
           </div>
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("Тема")}
-                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-              >
-                <Palette className="h-3 w-3" />
-                <span className="hidden md:inline">{t("Тема")}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-44 p-1.5 max-h-[320px] overflow-y-auto" side="bottom" align="start">
-              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold px-2 py-1">Тема оформления</p>
-              {THEMES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    applyTheme(t.id);
-                    setActiveTheme(t.id);
-                  }}
-                  className="w-full flex items-center gap-2 text-left px-2 py-1.5 text-xs rounded-md hover:bg-slate-100 text-slate-700 transition-colors"
-                >
-                  <span
-                    className="h-3.5 w-3.5 rounded-full ring-1 ring-black/10 shrink-0"
-                    style={{ backgroundColor: t.dot }}
-                  />
-                  <span className="flex-1">{t.name}</span>
-                  {activeTheme === t.id && <Check className="h-3.5 w-3.5 text-emerald-600" />}
-                </button>
-              ))}
-            </PopoverContent>
-          </Popover>
-          {/* П.20: недавние документы (Electron) */}
-          {isElectron && (
-            <Popover>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={t("Недавние")}
-                  className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-                >
-                  <Clock className="h-3 w-3" />
-                  <span className="hidden lg:inline">{t("Недавние")}</span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent className="w-72 p-1.5 max-h-[320px] overflow-y-auto" side="bottom" align="start">
-                {recentFiles.length === 0 ? (
-                  <p className="text-[11px] text-slate-400 px-2 py-2">{t("Нет недавних документов")}</p>
-                ) : (
-                  recentFiles.map((f) => (
-                    <button
-                      key={f.path}
-                      type="button"
-                      onClick={() => void openRecent(f.path)}
-                      className="w-full flex flex-col items-start px-2 py-1.5 rounded-md hover:bg-slate-100 text-left transition-colors"
-                      title={f.path}
-                    >
-                      <span className="text-xs font-medium text-slate-700 truncate w-full">{f.name}</span>
-                      <span className="text-[9px] text-slate-400 truncate w-full">{f.dir}</span>
-                    </button>
-                  ))
-                )}
-              </PopoverContent>
-            </Popover>
-          )}
-          {/* П.21: язык интерфейса */}
-          <LangToggle />
-          {/* П.37: окно горячих клавиш с поиском */}
-          <button
-            type="button"
-            aria-label={t("Горячие клавиши")}
-            onClick={openShortcutsDialog}
-            className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-          >
-            <Keyboard className="h-3 w-3" />
-            <span className="hidden lg:inline">{t("Горячие клавиши")}</span>
-          </button>
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("О программе")}
-                className="flex items-center gap-1 text-[11px] text-slate-600 hover:text-emerald-700 px-2 py-1.5 rounded-lg hover:bg-emerald-50/80 transition-colors"
-              >
-                <Info className="h-3 w-3" />
-                <span className="hidden md:inline">{t("О программе")}</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent className="w-80 p-0 overflow-hidden rounded-2xl border-slate-200/80 shadow-2xl" side="bottom" align="start">
-              {/* Banner */}
-              <div className="relative h-24 bg-gradient-to-br from-emerald-500 via-teal-500 to-teal-600">
-                <div
-                  className="absolute inset-0 opacity-[0.18]"
-                  style={{
-                    backgroundImage: "radial-gradient(circle at 1px 1px, white 1px, transparent 0)",
-                    backgroundSize: "16px 16px",
-                  }}
-                />
-                <div className="absolute -right-8 -top-10 h-32 w-32 rounded-full bg-white/10 blur-xl" />
-                <div className="absolute -bottom-6 left-4">
-                  <div className="h-16 w-16 rounded-2xl overflow-hidden ring-4 ring-white shadow-xl">
-                    <img src="/logo-new2.png" alt="Редактор PDF" className="h-full w-full object-cover scale-[1.14]" />
-                  </div>
-                </div>
-                <div className="absolute right-4 top-4 text-right text-white">
-                  <p className="text-[9px] uppercase tracking-[0.2em] opacity-80 font-semibold">{t("Версия")}</p>
-                  <p className="text-xl font-bold leading-none drop-shadow-sm">{appPackage.version}</p>
-                </div>
-              </div>
-              {/* Body */}
-              <div className="px-4 pb-4 pt-8 space-y-3">
-                <div>
-                  <p className="text-base font-bold text-slate-800 tracking-tight">{t("Редактор PDF")}</p>
-                  <p className="text-[11px] font-semibold text-emerald-600">
-                    Профессиональный редактор документов
-                  </p>
-                </div>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Всё для работы с PDF в одном окне: слои изменений с мгновенной отменой,
-                  текст и подписи, фрагменты между документами, сжатие и экспорт —
-                  а ещё изображения JPEG и PNG превращаются в PDF в один клик.
-                </p>
-                {/* Контакт разработчика */}
-                <a
-                  href="mailto:flytimopheev@gmail.com"
-                  className="flex items-center gap-2 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-2 hover:bg-emerald-50 hover:border-emerald-200/70 transition-colors group"
-                >
-                  <span className="h-6 w-6 rounded-md bg-emerald-100 text-emerald-600 flex items-center justify-center shrink-0 group-hover:bg-emerald-200 transition-colors">
-                    <Mail className="h-3.5 w-3.5" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">{t("Обратная связь · разработчик")}</span>
-                    <span className="block text-xs font-medium text-slate-700 truncate">flytimopheev@gmail.com</span>
-                  </span>
-                </a>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {[
-                    { dot: "bg-emerald-400", label: t("Слои и история") },
-                    { dot: "bg-amber-400", label: t("JPEG / PNG → PDF") },
-                    { dot: "bg-violet-400", label: t("Текст и заметки") },
-                    { dot: "bg-sky-400", label: t("Сжатие и экспорт") },
-                  ].map((f) => (
-                    <div
-                      key={f.label}
-                      className="flex items-center gap-1.5 bg-slate-50 border border-slate-100 rounded-lg px-2 py-1.5"
-                    >
-                      <span className={`h-1.5 w-1.5 rounded-full ${f.dot} shrink-0`} />
-                      <span className="text-[10px] font-medium text-slate-600 truncate">{f.label}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex items-center justify-between border-t border-slate-100 pt-2.5">
-                  <p className="text-[10px] text-slate-500">{t("Для РЕД ОС (x86_64)")} · {new Date().getFullYear()}</p>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
-                      {t("Лицензия MIT")}
-                    </span>
-                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full">
-                      {t("Офлайн")}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {isProcessing && (
             <div className="flex items-center gap-1.5 text-xs text-emerald-600 bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200/60">
               <Loader2 className="h-3 w-3 animate-spin" /> {t("Обработка...")}
@@ -2306,7 +2056,7 @@ export default function HomePage() {
               <Crop className="h-3 w-3 mr-1" /> {normRotation}°
             </Badge>
           )}
-          {currentAdj && (
+          {currentAdj && (currentAdj.brightness !== 0 || currentAdj.contrast !== 0) && (
             <Badge
               variant="secondary"
               className="text-[10px] px-2.5 py-0.5 bg-sky-50 text-sky-700 border-sky-200/80 rounded-full font-medium cursor-pointer hover:bg-sky-100 transition-colors"
@@ -2316,15 +2066,28 @@ export default function HomePage() {
               <SunMedium className="h-3 w-3 mr-1" /> Ярк:{currentAdj.brightness > 0 ? "+" : ""}{currentAdj.brightness} Конт:{currentAdj.contrast > 0 ? "+" : ""}{currentAdj.contrast}
             </Badge>
           )}
+          {currentAdj?.colorMode && (
+            <Badge
+              variant="secondary"
+              className="text-[10px] px-2.5 py-0.5 bg-slate-100 text-slate-700 border-slate-300/80 rounded-full font-medium cursor-pointer hover:bg-slate-200 transition-colors"
+              onClick={() => usePdfEditorStore.getState().setPageColorMode(currentPage, null)}
+              title={t("Нажмите, чтобы вернуть цвет странице")}
+            >
+              <Contrast className="h-3 w-3 mr-1" />
+              {currentAdj.colorMode === "gray" ? t("Оттенки серого") : t("Чёрно-белый")}
+            </Badge>
+          )}
           {pickedColor && pdfFile && (
             <div className="flex items-center gap-1.5 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200/60 shadow-sm">
               <div className="w-4 h-4 rounded-md shadow-sm ring-1 ring-black/10" style={{ backgroundColor: pickedColor }} />
               <span className="text-[10px] font-mono text-slate-500 font-medium">{pickedColor}</span>
             </div>
           )}
-          {/* Имя файла переехало в заголовок слева (п.8 ROADMAP) — дубликат справа убран */}
         </div>
       </header>
+
+      {/* ─── Вкладки документов (v2.1.0 — вместо кнопки «Второй документ») ─── */}
+      <TabStrip />
 
       {/* Toolbar */}
       <Toolbar />
@@ -2347,81 +2110,6 @@ export default function HomePage() {
           {pdfFile && <StatusBar />}
         </div>
 
-        {/* Resizable divider */}
-        {showSecondary && pdfFile && (
-          <div
-            className="w-1.5 bg-slate-200/80 hover:bg-violet-400 cursor-col-resize shrink-0 flex items-center justify-center transition-colors duration-200 active:bg-violet-500"
-            onMouseDown={handleMouseDown}
-          >
-            <GripVertical className="h-3 w-3 text-slate-400" />
-          </div>
-        )}
-
-        {/* Secondary PDF panel */}
-        {showSecondary && pdfFile && (
-          <div className="flex flex-col bg-slate-50 shrink-0" style={{ width: secondaryPanelWidth }}>
-            <div className="flex items-center justify-between px-3 py-2 border-b border-slate-200/60 bg-gradient-to-r from-violet-50/50 to-white">
-              <div className="flex items-center gap-2">
-                <div className="h-5 w-5 rounded-md bg-violet-100 flex items-center justify-center">
-                  <span className="text-[9px] font-bold text-violet-600">SRC</span>
-                </div>
-                <span className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                  {t("Источник")}
-                </span>
-                <span className="text-[10px] text-slate-400 truncate max-w-[100px]">
-                  {secondaryFileName}
-                </span>
-              </div>
-              <div className="flex items-center gap-1">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 rounded-md text-violet-500 hover:bg-violet-100"
-                  onClick={() => window.dispatchEvent(new CustomEvent("pdf-save-secondary"))}
-                  disabled={isProcessing}
-                  title={t("Сохранить PDF (источник)")}
-                >
-                  <Save className="h-3 w-3" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                  onClick={() => setSecondaryCurrentPage(Math.max(1, secondaryCurrentPage - 1))}
-                  disabled={secondaryCurrentPage <= 1}
-                >
-                  <ChevronLeft className="h-3 w-3" />
-                </Button>
-                <span className="text-[10px] text-slate-500 font-medium">{secondaryCurrentPage}/{secondaryTotalPages}</span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                  onClick={() => setSecondaryCurrentPage(Math.min(secondaryTotalPages, secondaryCurrentPage + 1))}
-                  disabled={secondaryCurrentPage >= secondaryTotalPages}
-                >
-                  <ChevronRight className="h-3 w-3" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50"
-                  onClick={closeSecondaryPdf}
-                >
-                  <X className="h-3 w-3" />
-                </Button>
-              </div>
-            </div>
-            <div className="flex flex-1 overflow-hidden">
-              <div className="w-[80px] border-r border-slate-200/60 shrink-0">
-                <ThumbnailSidebar target="secondary" />
-              </div>
-              <div className="flex-1 overflow-auto relative bg-slate-100">
-                <CanvasViewer source="secondary" />
-              </div>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Диалог «Сохранить как» — спрашивает имя/место перед сохранением и экспортом */}
@@ -2432,6 +2120,15 @@ export default function HomePage() {
 
       {/* П.37: окно горячих клавиш с поиском */}
       <ShortcutsDialog />
+
+      {/* v2.1.0: окно «Настройки» (тема, язык, горячие клавиши) — из меню «Настройка» */}
+      <SettingsDialog />
+
+      {/* v2.1.0: окно «О программе» — из меню «Справка» */}
+      <AboutDialog />
+
+      {/* v2.1.0: окно «Инструкция как пользоваться» — из меню «Справка» */}
+      <HelpDialog open={helpDialogOpen} onClose={() => setHelpDialogOpen(false)} />
 
       {/* П.18: окно метрик памяти (меню «Справка» в Electron) */}
       <MemoryMetricsDialog open={memoryDialogOpen} onClose={() => setMemoryDialogOpen(false)} />

@@ -168,9 +168,20 @@ export interface FlatSearchItem {
   text: string;
 }
 
+export type PageColorMode = "gray" | "bw";
+
 export interface PageAdjustment {
   brightness: number;  // -100 to 100, default 0
   contrast: number;    // -100 to 100, default 0
+  /** Режим цвета страницы: "gray" — оттенки серого, "bw" — чёрно-белое (порог) */
+  colorMode?: PageColorMode;
+}
+
+/** Вкладка документа (каждая вкладка = отдельный открытый PDF) */
+export interface TabInfo {
+  id: string;
+  name: string;
+  unsaved: boolean;
 }
 
 /** Режим работы окна: «Просмотр» (только чтение) / «Редактирование» (п.29 ROADMAP) */
@@ -255,6 +266,9 @@ export interface PdfEditorState {
   zoomLevel: number;
   isProcessing: boolean;
   secondaryPanelWidth: number;
+  // ── Вкладки документов (v2.1.0): каждая вкладка — отдельный PDF ──
+  tabs: TabInfo[];
+  activeTabId: string;
   // ── Режим Просмотр / Редактирование (п.29 ROADMAP) ──
   uiMode: UiMode;
   // ── Инструменты: перо и ластик ──
@@ -320,6 +334,10 @@ export interface PdfEditorState {
   clearEraserStrokes: (source: string) => void;
   setPageAdjustment: (pageIndex: number, adjustment: PageAdjustment) => void;
   clearPageAdjustment: (pageIndex: number) => void;
+  /** Режим цвета страницы: "gray" (оттенки серого) / "bw" (чёрно-белое) / null (цветная) */
+  setPageColorMode: (pageIndex: number, mode: PageColorMode | null) => void;
+  /** Режим цвета для всех страниц документа */
+  setAllPagesColorMode: (mode: PageColorMode | null) => void;
   openSecondaryPdf: (file: ArrayBuffer, fileName: string) => Promise<void>;
   closeSecondaryPdf: () => void;
   setSecondaryCurrentPage: (page: number) => void;
@@ -327,6 +345,17 @@ export interface PdfEditorState {
   setZoomLevel: (zoom: number) => void;
   setIsProcessing: (p: boolean) => void;
   setSecondaryPanelWidth: (w: number) => void;
+  // ── Вкладки документов ──
+  /** Открыть PDF в новой вкладке (или в текущей, если документ не открыт) */
+  openDocumentInTab: (file: ArrayBuffer, fileName: string) => Promise<void>;
+  /** Переключиться на вкладку (текущая сохраняется в снимок) */
+  switchTab: (tabId: string) => Promise<void>;
+  /** Закрыть вкладку; confirmUnsaved — колбэк подтверждения (true = закрывать) */
+  closeTab: (tabId: string, confirmUnsaved?: () => boolean) => Promise<void>;
+  /** Синхронизировать имя/несохранённость активной вкладки из живого состояния */
+  syncActiveTab: () => void;
+  /** Следующая/предыдущая вкладка (Ctrl+Tab / Ctrl+Shift+Tab) */
+  cycleTab: (direction: 1 | -1) => Promise<void>;
   setPenWidth: (w: number) => void;
   setEraserSize: (s: number) => void;
   togglePageSelection: (page: number) => void;
@@ -445,8 +474,129 @@ export { FONT_LIST };
 const HISTORY_LIMIT = 60;
 const COALESCE_MS = 1500;
 
+/** Максимум вкладок документов (защита памяти: каждая вкладка держит свои байты) */
+export const MAX_TABS = 8;
+/** История, сохраняемая в снимке неактивной вкладки (память) */
+const TAB_HISTORY_KEEP = 15;
+
 function genId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+let tabCounter = 0;
+function genTabId(): string {
+  tabCounter += 1;
+  return `tab-${tabCounter}-${Date.now().toString(36)}`;
+}
+
+// ── Вкладки: снимки неактивных документов ────────────────────────────
+// Снимок содержит ВСЁ состояние документа вкладки (кроме pdf.js-прокси —
+// документ пересоздаётся из байтов при переключении, как в undo/redo).
+interface TabSnapshot {
+  pdfFile: Uint8Array | null;
+  fileName: string;
+  totalPages: number;
+  currentPage: number;
+  pageOrder: number[];
+  pageSelections: number[];
+  pageRotations: Record<number, number>;
+  textAnnotations: TextAnnotation[];
+  placedFragments: PlacedFragment[];
+  eraserStrokes: EraserStroke[];
+  drawingStrokes: DrawingStroke[];
+  stickyNotes: StickyNote[];
+  markAnnotations: MarkAnnotation[];
+  pageAdjustments: Record<number, PageAdjustment>;
+  historyStack: HistoryEntry[];
+  historyIndex: number;
+  hasUnsavedChanges: boolean;
+  zoomLevel: number;
+  searchQuery: string;
+  searchMatches: SearchMatch[];
+  flatSearchItems: FlatSearchItem[];
+  searchCurrentMatchIndex: number;
+  ocrResults: Record<number, OcrWordItem[]>;
+  ocrDocVersion: number;
+}
+
+const tabSnapshots = new Map<string, TabSnapshot>();
+
+/** Пустое состояние документа (новая вкладка / сброс) */
+function emptyDocPatch(): Partial<PdfEditorState> {
+  return {
+    pdfFile: null, fileName: "", totalPages: 0, currentPage: 1, pdfJsDoc: null,
+    pageOrder: [], pageSelections: [], pageRotations: {},
+    textAnnotations: [], placedFragments: [], eraserStrokes: [],
+    drawingStrokes: [], stickyNotes: [], markAnnotations: [],
+    pageAdjustments: {},
+    searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
+    ocrResults: {}, ocrDocVersion: -1,
+    historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
+    hasUnsavedChanges: false,
+    selectedFragment: null, activeTool: null, zoomLevel: 1.0,
+  };
+}
+
+function captureTabSnapshot(s: PdfEditorState): TabSnapshot {
+  return {
+    pdfFile: s.pdfFile,
+    fileName: s.fileName,
+    totalPages: s.totalPages,
+    currentPage: s.currentPage,
+    pageOrder: [...s.pageOrder],
+    pageSelections: [...s.pageSelections],
+    pageRotations: { ...s.pageRotations },
+    textAnnotations: s.textAnnotations.map((a) => ({ ...a })),
+    placedFragments: s.placedFragments.map((f) => ({ ...f })),
+    eraserStrokes: s.eraserStrokes.map((st) => ({ ...st, points: [...st.points] })),
+    drawingStrokes: s.drawingStrokes.map((st) => ({ ...st, points: [...st.points] })),
+    stickyNotes: s.stickyNotes.map((n) => ({ ...n })),
+    markAnnotations: s.markAnnotations.map((m) => ({ ...m })),
+    pageAdjustments: { ...s.pageAdjustments },
+    // Последние TAB_HISTORY_KEEP слоёв — память ограничена
+    historyStack: s.historyStack.slice(-TAB_HISTORY_KEEP).map((e) => ({ ...e })),
+    historyIndex: Math.min(s.historyIndex, TAB_HISTORY_KEEP),
+    hasUnsavedChanges: s.hasUnsavedChanges,
+    zoomLevel: s.zoomLevel,
+    searchQuery: s.searchQuery,
+    searchMatches: s.searchMatches,
+    flatSearchItems: s.flatSearchItems,
+    searchCurrentMatchIndex: s.searchCurrentMatchIndex,
+    ocrResults: s.ocrResults,
+    ocrDocVersion: s.ocrDocVersion,
+  };
+}
+
+/** Восстановить состояние вкладки в живой store (прокси пересоздаётся асинхронно) */
+function restoreTabSnapshot(snap: TabSnapshot): Partial<PdfEditorState> {
+  return {
+    pdfFile: snap.pdfFile,
+    fileName: snap.fileName,
+    totalPages: snap.totalPages,
+    currentPage: snap.currentPage,
+    pageOrder: snap.pageOrder,
+    pageSelections: snap.pageSelections,
+    pageRotations: snap.pageRotations,
+    textAnnotations: snap.textAnnotations,
+    placedFragments: snap.placedFragments,
+    eraserStrokes: snap.eraserStrokes,
+    drawingStrokes: snap.drawingStrokes,
+    stickyNotes: snap.stickyNotes,
+    markAnnotations: snap.markAnnotations,
+    pageAdjustments: snap.pageAdjustments,
+    historyStack: snap.historyStack,
+    historyIndex: snap.historyIndex,
+    canUndo: snap.historyIndex > 0,
+    canRedo: snap.historyIndex < snap.historyStack.length,
+    hasUnsavedChanges: snap.hasUnsavedChanges,
+    zoomLevel: snap.zoomLevel,
+    searchQuery: snap.searchQuery,
+    searchMatches: snap.searchMatches,
+    flatSearchItems: snap.flatSearchItems,
+    searchCurrentMatchIndex: snap.searchCurrentMatchIndex,
+    ocrResults: snap.ocrResults,
+    ocrDocVersion: snap.ocrDocVersion,
+  };
 }
 
 async function initPdfJs() {
@@ -622,6 +772,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
   secondaryTotalPages: 0, secondaryCurrentPage: 1, secondaryPageSelections: [], showSecondary: false,
   zoomLevel: 1.0, isProcessing: false, secondaryPanelWidth: 400,
+  tabs: [{ id: "tab-1", name: "", unsaved: false }],
+  activeTabId: "tab-1",
   uiMode: "edit" as UiMode,
   penWidth: 2, eraserSize: 12,
   hasUnsavedChanges: false,
@@ -833,6 +985,150 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
 
   markSaved: () => set({ hasUnsavedChanges: false }),
 
+  // ── Вкладки документов (v2.1.0) ──────────────────────────────────────
+
+  /** Синхронизировать активную вкладку: имя + индикатор несохранённых правок */
+  syncActiveTab: () => set((s) => {
+    let changed = false;
+    const tabs = s.tabs.map((tab) => {
+      if (tab.id !== s.activeTabId) return tab;
+      const name = s.fileName || "";
+      const unsaved = s.hasUnsavedChanges;
+      if (tab.name === name && tab.unsaved === unsaved) return tab;
+      changed = true;
+      return { ...tab, name, unsaved };
+    });
+    return changed ? { tabs } : s;
+  }),
+
+  /** Открыть PDF в новой вкладке. Если документ ещё не открыт — грузим в текущую. */
+  openDocumentInTab: async (file: ArrayBuffer, fileName: string) => {
+    const s = get();
+    if (s.isProcessing) return;
+    // Документ не открыт — просто грузим в текущую вкладку
+    if (!s.pdfFile) {
+      await get().loadPdf(file, fileName);
+      get().syncActiveTab();
+      return;
+    }
+    // Лимит вкладок
+    if (s.tabs.length >= MAX_TABS) {
+      toastInfo(
+        t("Достигнут лимит вкладок"),
+        t("Одновременно открыто максимум {0} документов. Закройте ненужные вкладки и попробуйте снова.", [String(MAX_TABS)])
+      );
+      return;
+    }
+    // Существующая пустая вкладка (без снимка) — используем её
+    const emptySlot = s.tabs.find((tab) => tab.id !== s.activeTabId && !tabSnapshots.has(tab.id));
+    const newId = emptySlot ? emptySlot.id : genTabId();
+    const tabs = emptySlot
+      ? s.tabs.map((tab) => (tab.id === newId ? { ...tab, name: fileName, unsaved: false } : tab))
+      : [...s.tabs, { id: newId, name: fileName, unsaved: false }];
+    // Паркуем текущий документ в снимок его вкладки
+    tabSnapshots.set(s.activeTabId, captureTabSnapshot(s));
+    set({ tabs, activeTabId: newId });
+    try {
+      await get().loadPdf(file, fileName);
+      get().syncActiveTab();
+    } catch (err) {
+      // Не открылось — убираем пустую вкладку и возвращаем предыдущий документ
+      toastError(t("Не удалось открыть файл"), String(err));
+      const rest = get().tabs.filter((tab) => tab.id !== newId);
+      set({ tabs: rest });
+      if (rest.length === 0) {
+        const freshId = genTabId();
+        set({ tabs: [{ id: freshId, name: "", unsaved: false }], activeTabId: freshId, ...emptyDocPatch() });
+      } else {
+        const backId = rest.some((tab) => tab.id === s.activeTabId) ? s.activeTabId : rest[0].id;
+        await get().switchTab(backId);
+      }
+    }
+  },
+
+  /** Переключиться на вкладку */
+  switchTab: async (tabId: string) => {
+    const s = get();
+    if (s.isProcessing || tabId === s.activeTabId) return;
+    if (!s.tabs.some((tab) => tab.id === tabId)) return;
+    // Паркуем текущее состояние документа
+    if (s.pdfFile || s.fileName) {
+      tabSnapshots.set(s.activeTabId, captureTabSnapshot(s));
+    } else {
+      tabSnapshots.delete(s.activeTabId);
+    }
+    const snap = tabSnapshots.get(tabId);
+    const oldDoc = s.pdfJsDoc;
+    // Прежний прокси больше не нужен (байты документов шарятся по ссылке)
+    destroyPdfJsDoc(oldDoc);
+    invalidatePageCache("primary");
+    if (!snap) {
+      // Пустая вкладка
+      set({ activeTabId: tabId, docVersion: s.docVersion + 1, ...emptyDocPatch() });
+      return;
+    }
+    set({
+      ...restoreTabSnapshot(snap),
+      activeTabId: tabId,
+      pdfJsDoc: null,
+      docVersion: s.docVersion + 1,
+      selectedFragment: null,
+    });
+    tabSnapshots.delete(tabId);
+    if (snap.pdfFile) void rebuildPrimaryDoc();
+  },
+
+  /** Закрыть вкладку */
+  closeTab: async (tabId: string, confirmUnsaved?: () => boolean) => {
+    const s = get();
+    const idx = s.tabs.findIndex((tab) => tab.id === tabId);
+    if (idx === -1) return;
+    const isActive = tabId === s.activeTabId;
+    const isUnsaved = isActive
+      ? s.hasUnsavedChanges
+      : (tabSnapshots.get(tabId)?.hasUnsavedChanges ?? false);
+    if (isUnsaved && confirmUnsaved && !confirmUnsaved()) return;
+    if (isActive) {
+      const rest = s.tabs.filter((tab) => tab.id !== tabId);
+      tabSnapshots.delete(tabId);
+      destroyPdfJsDoc(s.pdfJsDoc);
+      invalidatePageCache("primary");
+      if (rest.length === 0) {
+        // Последняя вкладка — сброс в чистую
+        const freshId = genTabId();
+        set({ tabs: [{ id: freshId, name: "", unsaved: false }], activeTabId: freshId, docVersion: s.docVersion + 1, ...emptyDocPatch() });
+        return;
+      }
+      const nextIdx = Math.min(idx, rest.length - 1);
+      const next = rest[nextIdx];
+      const snap = tabSnapshots.get(next.id);
+      set({
+        tabs: rest,
+        activeTabId: next.id,
+        docVersion: s.docVersion + 1,
+        ...(snap ? restoreTabSnapshot(snap) : emptyDocPatch()),
+        pdfJsDoc: null,
+        selectedFragment: null,
+      });
+      if (snap) {
+        tabSnapshots.delete(next.id);
+        if (snap.pdfFile) void rebuildPrimaryDoc();
+      }
+    } else {
+      tabSnapshots.delete(tabId);
+      set({ tabs: s.tabs.filter((tab) => tab.id !== tabId) });
+    }
+  },
+
+  /** Ctrl+Tab / Ctrl+Shift+Tab — цикл по вкладкам */
+  cycleTab: async (direction: 1 | -1) => {
+    const s = get();
+    if (s.tabs.length < 2) return;
+    const idx = s.tabs.findIndex((tab) => tab.id === s.activeTabId);
+    const next = s.tabs[(idx + direction + s.tabs.length) % s.tabs.length];
+    await get().switchTab(next.id);
+  },
+
   /** Шаблоны подписей из IndexedDB (п.14): миграция localStorage → IDB, Blob → objectURL */
   loadSignatureTemplatesFromIdb: async () => {
     await migrateLegacySignatureTemplates();
@@ -1004,6 +1300,63 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     });
   },
 
+  setPageColorMode: (pageIndex, mode) => {
+    const s = get();
+    const cur = s.pageAdjustments[pageIndex];
+    if (mode === null && !cur?.colorMode) return;
+    if (mode && cur?.colorMode === mode) return;
+    get().pushHistory(
+      mode === "gray"
+        ? t("Оттенки серого")
+        : mode === "bw"
+          ? t("Чёрно-белый режим")
+          : t("Возврат цвета страницы")
+    );
+    set((s) => {
+      const adj = { ...s.pageAdjustments };
+      const prev = adj[pageIndex];
+      if (mode === null) {
+        // Полный сброс страницы, если ничего кроме цвета не менялось
+        if (prev && prev.brightness === 0 && prev.contrast === 0) delete adj[pageIndex];
+        else if (prev) adj[pageIndex] = { brightness: prev.brightness, contrast: prev.contrast };
+      } else if (prev) {
+        adj[pageIndex] = { ...prev, colorMode: mode };
+      } else {
+        adj[pageIndex] = { brightness: 0, contrast: 0, colorMode: mode };
+      }
+      return { pageAdjustments: adj };
+    });
+  },
+
+  setAllPagesColorMode: (mode) => {
+    const s = get();
+    if (!s.pdfFile) return;
+    get().pushHistory(
+      mode === "gray"
+        ? `${t("Оттенки серого")} — ${t("все страницы")}`
+        : mode === "bw"
+          ? `${t("Чёрно-белый режим")} — ${t("все страницы")}`
+          : `${t("Возврат цвета страницы")} — ${t("все страницы")}`
+    );
+    set(() => {
+      const adj: Record<number, PageAdjustment> = {};
+      for (let p = 1; p <= s.totalPages; p++) {
+        if (mode === null) {
+          const prev = s.pageAdjustments[p];
+          if (prev && (prev.brightness !== 0 || prev.contrast !== 0)) {
+            adj[p] = { brightness: prev.brightness, contrast: prev.contrast };
+          }
+        } else {
+          const prev = s.pageAdjustments[p];
+          adj[p] = prev
+            ? { ...prev, colorMode: mode }
+            : { brightness: 0, contrast: 0, colorMode: mode };
+        }
+      }
+      return { pageAdjustments: adj };
+    });
+  },
+
   openSecondaryPdf: async (file: ArrayBuffer, fileName: string) => {
     // Снапшоты теперь без прокси — открытие/закрытие «второго документа»
     // безопасно попадает в историю (Ctrl+Z возвращает прежний источник)
@@ -1038,7 +1391,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   },
 
   setShowSecondary: (s) => set({ showSecondary: s }),
-  setZoomLevel: (z) => set({ zoomLevel: Math.max(0.25, Math.min(3, z)) }),
+  // Масштаб: 25–500 % (v2.1.0 — верхняя граница поднята с 300 %)
+  setZoomLevel: (z) => set({ zoomLevel: Math.max(0.25, Math.min(5, z)) }),
   setIsProcessing: (p) => set({ isProcessing: p }),
   setSecondaryPanelWidth: (w) => set({ secondaryPanelWidth: Math.max(200, Math.min(1200, w)) }),
   setPenWidth: (w) => set({ penWidth: Math.max(0.5, Math.min(20, w)) }),
