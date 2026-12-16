@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { Mail, Github } from "lucide-react";
+import { Mail } from "lucide-react";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -73,21 +73,6 @@ export function AboutDialog() {
             <span className="min-w-0">
               <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">{t("Обратная связь · разработчик")}</span>
               <span className="block text-xs font-medium text-slate-700 truncate">flytimopheev@gmail.com</span>
-            </span>
-          </a>
-          {/* v2.1.1: ссылка на репозиторий */}
-          <a
-            href="https://github.com/flytimopheev-sketch/pdf-editor"
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-2 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-2 hover:bg-slate-100 hover:border-slate-200 transition-colors group"
-          >
-            <span className="h-6 w-6 rounded-md bg-slate-200/70 text-slate-700 flex items-center justify-center shrink-0 group-hover:bg-slate-300/70 transition-colors">
-              <Github className="h-3.5 w-3.5" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">{t("Исходный код · GitHub")}</span>
-              <span className="block text-xs font-medium text-slate-700 truncate">github.com/flytimopheev-sketch/pdf-editor</span>
             </span>
           </a>
           <div className="grid grid-cols-2 gap-1.5">
