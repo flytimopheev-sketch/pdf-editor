@@ -3,7 +3,6 @@ Version:        %{?version}%{!?version:2.0.7}
 Release:        1%{?dist}
 Summary:        Редактор PDF — редактор PDF-документов для РЕД ОС
 License:        MIT
-URL:            https://github.com/flytimopheev-sketch/pdf-editor
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      x86_64
 AutoReqProv:    no
