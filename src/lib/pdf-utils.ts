@@ -26,17 +26,42 @@ export function base64ToUint8Array(base64: string): Uint8Array {
 export function getFontFamily(fontName: string): StandardFonts {
   // ВАЖНО: embedFont() ждёт ЗНАЧЕНИЕ enum ("Times-Roman"), а не ключ ("TimesRoman") —
   // иначе pdf-lib считает шрифт кастомным и требует fontkit.
+  // v2.1.1 (пдф.txt п.3): популярные шрифты Windows и Linux/РЕД ОС сведены
+  // к ближайшему стандартному шрифту PDF (serif → Times-Roman, sans →
+  // Helvetica, mono → Courier) — встроенный текст остаётся корректным.
   const fontMap: Record<string, StandardFonts> = {
+    // Windows
     "Times New Roman": StandardFonts.TimesRoman,
     "Arial": StandardFonts.Helvetica,
-    "Helvetica": StandardFonts.Helvetica,
-    "Courier New": StandardFonts.Courier,
-    "Georgia": StandardFonts.TimesRoman,
+    "Calibri": StandardFonts.Helvetica,
+    "Cambria": StandardFonts.TimesRoman,
+    "Segoe UI": StandardFonts.Helvetica,
+    "Tahoma": StandardFonts.Helvetica,
     "Verdana": StandardFonts.Helvetica,
+    "Trebuchet MS": StandardFonts.Helvetica,
+    "Georgia": StandardFonts.TimesRoman,
+    "Impact": StandardFonts.Helvetica,
+    "Comic Sans MS": StandardFonts.Courier,
+    "Consolas": StandardFonts.Courier,
+    "Courier New": StandardFonts.Courier,
+    // Linux / РЕД ОС
+    "Liberation Serif": StandardFonts.TimesRoman,
+    "Liberation Sans": StandardFonts.Helvetica,
+    "Liberation Mono": StandardFonts.Courier,
+    "DejaVu Serif": StandardFonts.TimesRoman,
+    "DejaVu Sans": StandardFonts.Helvetica,
+    "DejaVu Sans Mono": StandardFonts.Courier,
+    "PT Serif": StandardFonts.TimesRoman,
+    "PT Sans": StandardFonts.Helvetica,
+    "PT Mono": StandardFonts.Courier,
+    "Noto Serif": StandardFonts.TimesRoman,
+    "Noto Sans": StandardFonts.Helvetica,
+    "Ubuntu": StandardFonts.Helvetica,
+    // Классические (PDF)
+    "Helvetica": StandardFonts.Helvetica,
     "Palatino": StandardFonts.TimesRoman,
     "Garamond": StandardFonts.TimesRoman,
     "Bookman": StandardFonts.TimesRoman,
-    "Comic Sans MS": StandardFonts.Courier,
   };
   return fontMap[fontName] || StandardFonts.Helvetica;
 }

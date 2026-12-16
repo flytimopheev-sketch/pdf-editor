@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 /**
  * Защищённый мост между рендерером и main-процессом.
@@ -37,6 +37,23 @@ contextBridge.exposeInMainWorld("electronAPI", {
 
   /** v2.1.0: «Поделиться» — показать файл в папке */
   revealLastFile: (filePath) => ipcRenderer.invoke("reveal-file", filePath),
+
+  /** v2.1.1 (правка 1): «Поделиться» — открыть почтовый клиент с вложением */
+  sendByEmail: () => ipcRenderer.invoke("send-by-email"),
+
+  /**
+   * v2.1.1 (правка 1): путь файла на диске.
+   * В Electron ≥ 32 свойство File.path удалено — получаем путь только через
+   * webUtils.getPathForFile. Без этого «Показать в папке» и «Отправить по
+   * почте» не знают, откуда открыт документ.
+   */
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return null;
+    }
+  },
 
   /** v2.1.0: «Файл → Выход» (с диалогом несохранённых изменений в main) */
   quitApp: () => ipcRenderer.invoke("app-quit"),

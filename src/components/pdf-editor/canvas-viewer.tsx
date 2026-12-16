@@ -1851,6 +1851,29 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       if (e.key === "p" || e.key === "P") st.setActiveTool("pen");
       if (e.key === "h" || e.key === "H") st.setActiveTool("highlight");
       if (e.key === "n" || e.key === "N") st.setActiveTool("sticky");
+      // v2.1.1 (пдф.txt п.4): горячие клавиши на ВСЕ инструменты.
+      // Латинские буквы продублированы заглавными (Shift/CAPS не важен);
+      // Ctrl/Meta-комбинации исключены, чтобы не ломать системные шорткаты.
+      if (
+        (e.key === "l" || e.key === "L") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) st.setActiveTool("lighten");
+      if (
+        (e.key === "d" || e.key === "D") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) st.setActiveTool("darken");
+      if (
+        (e.key === "b" || e.key === "B") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) st.setActiveTool("smooth");
+      if (
+        (e.key === "u" || e.key === "U") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) st.setActiveTool("underline");
+      if (
+        (e.key === "k" || e.key === "K") &&
+        !e.ctrlKey && !e.metaKey && !e.altKey
+      ) st.setActiveTool("strikethrough");
       if (e.key === "+" || e.key === "=") st.setZoomLevel(st.zoomLevel + 0.25);
       if (e.key === "-") st.setZoomLevel(st.zoomLevel - 0.25);
     };

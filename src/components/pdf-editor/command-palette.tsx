@@ -13,13 +13,13 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  FolderOpen, FilePlus2, Save, FileX2, Undo2, Redo2, History,
+  FolderOpen, FilePlus2, Save, FileX2, Undo2, Redo2, History, FileSearch,
   RotateCcw, RotateCw, Type, BoxSelect, Pen, Eraser, StickyNote,
   Highlighter, Underline, ClipboardPaste, Copy, Pipette, Sun, Moon,
   Droplets, Square, Trash2, FileOutput, Crop, Printer, FileDown,
   FileSpreadsheet, FileImage, ImageDown, SunMedium, SlidersHorizontal,
   Search, Signature, FileText, Eye, PencilLine, Languages, Keyboard,
-  Contrast, CircleSlash, Palette, BookOpen, Cpu as CpuIcon,
+  Contrast, CircleSlash, Palette, BookOpen,
 } from "lucide-react";
 import { usePdfEditorStore } from "@/lib/pdf-store";
 import { t, useLang } from "@/lib/i18n";
@@ -77,6 +77,8 @@ export function CommandPalette() {
       { id: "tab-next", label: `${t("Следующая вкладка")} (Ctrl+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Tab", run: () => void st().cycleTab(1) },
       { id: "tab-prev", label: `${t("Предыдущая вкладка")} (Ctrl+Shift+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Shift+Tab", run: () => void st().cycleTab(-1) },
       { id: "save", label: t("Сохранить — вшить все слои в PDF (Ctrl+S)"), group: t("Файл"), icon: <Save className="h-4 w-4" />, shortcut: "Ctrl+S", run: () => dispatch("pdf-save"), enabled: (s) => !!s.pdfFile },
+      // v2.1.1 (пдф.txt п.2): свойства документа
+      { id: "properties", label: t("Свойства"), group: t("Файл"), icon: <FileSearch className="h-4 w-4" />, run: () => dispatch("pdf-properties-dialog"), enabled: (s) => !!s.pdfFile },
       { id: "close", label: t("Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)"), group: t("Файл"), icon: <FileX2 className="h-4 w-4" />, shortcut: "Ctrl+W", run: () => dispatch("pdf-close-document"), enabled: (s) => !!s.pdfFile },
       // История
       { id: "undo", label: t("Отменить — последний слой (Ctrl+Z)"), group: t("Файл"), icon: <Undo2 className="h-4 w-4" />, shortcut: "Ctrl+Z", run: () => st().undo(), enabled: (s) => s.canUndo },
@@ -132,7 +134,7 @@ export function CommandPalette() {
       { id: "settings", label: t("Настройки…"), group: t("Вид"), icon: <SlidersHorizontal className="h-4 w-4" />, run: () => dispatch("pdf-settings-dialog") },
       { id: "help", label: t("Инструкция как пользоваться"), group: t("Вид"), icon: <BookOpen className="h-4 w-4" />, run: () => dispatch("pdf-help-dialog") },
       { id: "about", label: t("О программе"), group: t("Вид"), icon: <FileText className="h-4 w-4" />, run: () => dispatch("pdf-about-dialog") },
-      { id: "memory", label: t("Память (диагностика)"), group: t("Вид"), icon: <CpuIcon className="h-4 w-4" />, run: () => dispatch("pdf-memory-metrics") },
+      // v2.1.1 (правка 4): пункт «Память (диагностика)» удалён по запросу пользователя
       { id: "export-png", label: `${t("Экспорт страниц в изображения (ZIP)")}: PNG`, group: t("Экспорт и печать"), icon: <FileImage className="h-4 w-4" />, run: () => dispatch("pdf-export-image", { detail: { format: "png" } }), enabled: (s) => !!s.pdfFile },
       { id: "export-jpg", label: `${t("Экспорт страниц в изображения (ZIP)")}: JPG`, group: t("Экспорт и печать"), icon: <FileImage className="h-4 w-4" />, run: () => dispatch("pdf-export-image", { detail: { format: "jpg" } }), enabled: (s) => !!s.pdfFile },
       { id: "export-word", label: t("Экспорт текста в Word (.docx)"), group: t("Экспорт и печать"), icon: <FileDown className="h-4 w-4" />, run: () => dispatch("pdf-export-word"), enabled: (s) => !!s.pdfFile },

@@ -475,6 +475,57 @@ ipcMain.handle("reveal-file", (_event, filePath) => {
   return false;
 });
 
+// v2.1.1 (правка 1): «Отправить по почте» — открыть почтовый клиент с вложением.
+// На РЕД ОС используем xdg-email (он открывает выбранный в системе почтовый
+// клиент и умеет вкладывать файл); если xdg-email недоступен/не удался —
+// откат на shell.openExternal(mailto) — откроет почтовый клиент по умолчанию.
+ipcMain.handle("send-by-email", async (_event, filePath) => {
+  const { shell } = require("electron");
+  const p = typeof filePath === "string" && filePath ? filePath : lastOpenedPath;
+  const subject = p ? path.basename(p) : "Редактор PDF";
+
+  const openMailto = () =>
+    shell
+      .openExternal(`mailto:?subject=${encodeURIComponent(subject)}`)
+      .then(() => true)
+      .catch(() => false);
+
+  if (p && fs.existsSync(p)) {
+    const ok = await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (!settled) {
+          settled = true;
+          resolve(v);
+        }
+      };
+      // xdg-email может ждать закрытия почтового клиента — не блокируем UI дольше 8 с
+      const timer = setTimeout(() => done(true), 8000);
+      try {
+        const child = spawn(
+          "xdg-email",
+          ["--attach", p, "--subject", subject],
+          { detached: true, stdio: "ignore" }
+        );
+        child.on("error", () => {
+          clearTimeout(timer);
+          done(null); // команды нет → fallback на mailto
+        });
+        child.on("exit", (code) => {
+          clearTimeout(timer);
+          done(code === 0 ? true : null);
+        });
+      } catch {
+        clearTimeout(timer);
+        done(null);
+      }
+    });
+    if (ok === true) return true;
+  }
+
+  return openMailto();
+});
+
 // v2.1.0: «Файл → Выход» (окно само спросит про несохранённые изменения —
 // обработчик close в createWindow остаётся в силе)
 ipcMain.handle("app-quit", () => {
@@ -611,11 +662,6 @@ function createMenu() {
         {
           label: "Настройки панели инструментов",
           click: () => send("settings"),
-        },
-        { type: "separator" },
-        {
-          label: "Память (диагностика)",
-          click: () => send("memory-metrics"),
         },
       ],
     },

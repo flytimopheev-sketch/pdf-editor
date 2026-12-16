@@ -211,6 +211,51 @@ const EN: Record<string, string> = {
   "Прочее": "Other",
   "Палитра команд": "Command palette",
 
+  // ── v2.1.1 (правки 1/5) ──
+  "Поворот на 1° против часовой стрелки": "Rotate 1° counterclockwise",
+  "Поворот на 1° по часовой стрелке": "Rotate 1° clockwise",
+  "Не удалось открыть почтовый клиент": "Could not open the mail client",
+  "Проверьте, что в системе выбрано приложение для электронной почты.":
+    "Check that a mail application is set as the default in the system.",
+
+  // ── v2.1.1 (пдф.txt п.2: свойства документа) ──
+  "Свойства": "Properties",
+  "Свойства документа": "Document properties",
+  "Свойства открытого PDF-документа": "Properties of the open PDF document",
+  "Имя файла": "File name",
+  "Размер файла": "File size",
+  "Страниц": "Pages",
+  "Размер страницы (текущая)": "Page size (current)",
+  "мм": "mm",
+  "Версия PDF": "PDF version",
+  "Заголовок": "Title",
+  "Автор": "Author",
+  "Тема документа": "Subject",
+  "Приложение (Creator)": "Application (Creator)",
+  "Производитель (Producer)": "Producer",
+  "Дата создания": "Created",
+  "Дата изменения": "Modified",
+  "Путь к файлу": "File path",
+  "Слоёв правок в истории": "Edit layers in history",
+  "Загрузка…": "Loading…",
+  "Без имени": "Untitled",
+  "Б": "B",
+  "КБ": "KB",
+  "МБ": "MB",
+
+  // ── v2.1.1 (пдф.txt п.4: горячие клавиши на все инструменты) ──
+  "Переключение вкладок документов": "Switch document tabs",
+
+  // ── v2.1.1: «О программе» в современном духе ──
+  "Слои и история правок": "Layers and undo history",
+  "Вкладки документов (до 8)": "Document tabs (up to 8)",
+  "Текст, заметки, подписи": "Text, notes, signatures",
+  "OCR и поиск по тексту": "OCR and text search",
+  "Сжатие и экспорт Word / Excel": "Compression and Word/Excel export",
+  "Тёмная и цветовые темы": "Dark and accent themes",
+  "Горячие клавиши на все инструменты": "Shortcuts for every tool",
+  "Исходный код · GitHub": "Source code · GitHub",
+
   // ── Store: тосты и слои ──
   "Ошибка при удалении страниц": "Error deleting pages",
   "Ошибка при извлечении страниц": "Error extracting pages",

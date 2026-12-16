@@ -10,10 +10,11 @@
  * Правка — слои (отмена/возврат), фрагменты (копировать/вставить/удалить),
  *        поиск, выделение страниц, режим Просмотр/Редактирование.
  * Инструменты — настройка панели инструментов (какие инструменты показывать),
- *        дополнительные инструменты (кисти, пипетка), цвет страницы
- *        (оттенки серого / чёрно-белое), операции со страницами.
+ *        дополнительные инструменты (галочки: инструмент появляется на панели
+ *        в окне программы), цвет страницы (оттенки серого / чёрно-белое),
+ *        поворот на 1° и операции со страницами.
  * Настройка — окно настроек (тема, язык, горячие клавиши).
- * Справка — О программе, Инструкция, Память (диагностика).
+ * Справка — О программе, Инструкция (п.4 v2.1.1: «Память (диагностика)» удалена).
  *
  * Меню построено на Popover (radix уже в проекте — без новых зависимостей).
  * Открытое меню переключается наведением на соседнее (как в настольных приложениях).
@@ -26,7 +27,8 @@ import {
   Square, CheckSquare, Eye as EyeIcon, PencilLine, Pipette, Sun, Moon,
   Droplets, Underline, Strikethrough, Wand2, SunMedium, Contrast,
   CircleSlash, Palette, Crop, Scissors, FileOutput, Settings,
-  Info, BookOpen, Cpu, Check, RotateCcw, FileText, Mail, FolderOpenDot,
+  Info, BookOpen, Check, RotateCcw, RotateCw, FileText, Mail, FolderOpenDot,
+  FileSearch,
   FileDown, FileSpreadsheet, FileImage, ImageDown, SlidersHorizontal,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -34,7 +36,8 @@ import { Separator } from "@/components/ui/separator";
 import { usePdfEditorStore } from "@/lib/pdf-store";
 import { t, useLang, setLang, getLang } from "@/lib/i18n";
 import { getRecents, openRecent, type RecentItem } from "@/lib/recents";
-import { TOOLBAR_ITEMS, useToolbarConfig } from "@/lib/toolbar-config";
+import { TOOLBAR_ITEMS, ADDITIONAL_TOOL_ITEMS, useToolbarConfig } from "@/lib/toolbar-config";
+import { openPropertiesDialog } from "@/components/pdf-editor/properties-dialog";
 import { toast, useToast } from "@/hooks/use-toast";
 
 /** Разделитель внутри меню */
@@ -229,8 +232,28 @@ export function MenuBar() {
     if (!ok) toast({ title: t("Файл не найден"), description: t("Сначала сохраните документ.") });
   };
 
-  const handleShareMail = () => {
+  /**
+   * v2.1.1 (правка 1): «Отправить по почте» — открыть почтовый клиент.
+   * В Electron: IPC → xdg-email с вложением документа (или mailto —
+   * клиент по умолчанию, система сама предложит выбор, если их несколько).
+   * В вебе: mailto: как раньше.
+   */
+  const handleShareMail = async () => {
     close();
+    if (isElectron) {
+      const api = (window as unknown as {
+        electronAPI?: { sendByEmail?: () => Promise<boolean> };
+      }).electronAPI;
+      const ok = await api?.sendByEmail?.();
+      if (!ok) {
+        toast({
+          variant: "destructive",
+          title: t("Не удалось открыть почтовый клиент"),
+          description: t("Проверьте, что в системе выбрано приложение для электронной почты."),
+        });
+      }
+      return;
+    }
     const subject = encodeURIComponent(fileName || t("Редактор PDF"));
     window.location.href = `mailto:?subject=${subject}`;
   };
@@ -390,6 +413,13 @@ export function MenuBar() {
           disabled={!pdfFile}
           onClick={() => { close(); dispatch("pdf-print"); }}
         />
+        {/* v2.1.1 (пдф.txt п.2): свойства документа */}
+        <MenuItem
+          icon={<FileSearch className="w-4 h-4" />}
+          label={t("Свойства")}
+          disabled={!pdfFile}
+          onClick={() => { close(); openPropertiesDialog(); }}
+        />
         <MenuSep />
         <MenuSectionLabel>{t("Поделиться")}</MenuSectionLabel>
         <MenuItem
@@ -527,7 +557,7 @@ export function MenuBar() {
           <MenuItem
             key={item.id}
             icon={<SlidersHorizontal className="w-4 h-4" />}
-            label={item.label}
+            label={t(item.label)}
             checkmark={toolbarVisible[item.id] ?? true}
             onClick={() => toggleToolbarItem(item.id)}
           />
@@ -538,44 +568,30 @@ export function MenuBar() {
           onClick={() => { showAllToolbar(); }}
         />
         <MenuSep />
+        {/*
+          v2.1.1 (правка 2): «Дополнительные инструменты» — ГАЛОЧКИ.
+          Отмеченный инструмент появляется на панели в окне программы.
+        */}
         <MenuSectionLabel>{t("Дополнительные инструменты")}</MenuSectionLabel>
-        <MenuItem
-          icon={<Pipette className="w-4 h-4" />}
-          label={t("Пипетка (I)")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          active={usePdfEditorStore.getState().activeTool === "eyedropper"}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("eyedropper"); }}
-        />
-        <MenuItem
-          icon={<Sun className="w-4 h-4" />}
-          label={t("Осветление (кисть)")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("lighten"); }}
-        />
-        <MenuItem
-          icon={<Moon className="w-4 h-4" />}
-          label={t("Затемнение (кисть)")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("darken"); }}
-        />
-        <MenuItem
-          icon={<Droplets className="w-4 h-4" />}
-          label={t("Сглаживание (кисть)")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("smooth"); }}
-        />
-        <MenuItem
-          icon={<Underline className="w-4 h-4" />}
-          label={t("Подчёркивание")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("underline"); }}
-        />
-        <MenuItem
-          icon={<Strikethrough className="w-4 h-4" />}
-          label={t("Зачёркивание")}
-          disabled={uiMode !== "edit" || !pdfFile}
-          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("strikethrough"); }}
-        />
+        {ADDITIONAL_TOOL_ITEMS.map((item) => {
+          const icons: Record<string, React.ReactNode> = {
+            eyedropper: <Pipette className="w-4 h-4" />,
+            lighten: <Sun className="w-4 h-4" />,
+            darken: <Moon className="w-4 h-4" />,
+            smooth: <Droplets className="w-4 h-4" />,
+            underline: <Underline className="w-4 h-4" />,
+            strikethrough: <Strikethrough className="w-4 h-4" />,
+          };
+          return (
+            <MenuItem
+              key={item.id}
+              icon={icons[item.id] ?? <SlidersHorizontal className="w-4 h-4" />}
+              label={t(item.label)}
+              checkmark={toolbarVisible[item.id] ?? false}
+              onClick={() => toggleToolbarItem(item.id)}
+            />
+          );
+        })}
         <MenuSep />
         <MenuSectionLabel>{t("Цвет страницы")}</MenuSectionLabel>
         <MenuItem
@@ -618,6 +634,19 @@ export function MenuBar() {
         />
         <MenuSep />
         <MenuSectionLabel>{t("Страницы")}</MenuSectionLabel>
+        {/* v2.1.1 (правка 5): поворот на 1° — выравнивание сканов */}
+        <MenuItem
+          icon={<RotateCcw className="w-4 h-4" />}
+          label={t("Поворот на 1° против часовой стрелки")}
+          disabled={!pdfFile}
+          onClick={() => { close(); dispatch("pdf-fine-rotate", { detail: { deg: -1 } }); }}
+        />
+        <MenuItem
+          icon={<RotateCw className="w-4 h-4" />}
+          label={t("Поворот на 1° по часовой стрелке")}
+          disabled={!pdfFile}
+          onClick={() => { close(); dispatch("pdf-fine-rotate", { detail: { deg: 1 } }); }}
+        />
         <MenuItem
           icon={<Wand2 className="w-4 h-4" />}
           label={t("Автокоррекция")}
@@ -703,12 +732,7 @@ export function MenuBar() {
           label={t("Инструкция как пользоваться")}
           onClick={() => { close(); dispatch("pdf-help-dialog"); }}
         />
-        <MenuSep />
-        <MenuItem
-          icon={<Cpu className="w-4 h-4" />}
-          label={t("Память (диагностика)")}
-          onClick={() => { close(); dispatch("pdf-memory-metrics"); }}
-        />
+        {/* v2.1.1 (правка 4): «Память (диагностика)» удалена по запросу пользователя */}
       </MenuButton>
     </nav>
   );

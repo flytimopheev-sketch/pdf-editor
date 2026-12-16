@@ -12,6 +12,7 @@ import { SaveAsDialog } from "@/components/pdf-editor/save-as-dialog";
 import { StatusBar } from "@/components/pdf-editor/status-bar";
 import { CommandPalette } from "@/components/pdf-editor/command-palette";
 import { ShortcutsDialog, openShortcutsDialog } from "@/components/pdf-editor/shortcuts-dialog";
+import { PropertiesDialog } from "@/components/pdf-editor/properties-dialog";
 import { MenuBar } from "@/components/pdf-editor/menu-bar";
 import { TabStrip } from "@/components/pdf-editor/tab-strip";
 import { SettingsDialog } from "@/components/pdf-editor/settings-dialog";
@@ -1969,9 +1970,27 @@ export default function HomePage() {
         (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
       );
       if (pdfs.length === 0) return;
-      for (const f of pdfs) {
-        const path = (f as File & { path?: string }).path;
-        recordRecent(f.name, path || null);
+      // v2.1.1 (правка 1): в Electron ≥ 32 File.path удалён — путь через
+      // webUtils.getPathForFile (preload), чтобы «Показать в папке» /
+      // «Отправить по почте» знали, откуда открыт документ.
+      {
+        const api = (
+          window as unknown as {
+            electronAPI?: { getPathForFile?: (file: File) => string | null };
+          }
+        ).electronAPI;
+        for (const f of pdfs) {
+          let path: string | null = null;
+          try {
+            path =
+              api?.getPathForFile?.(f) ||
+              (f as File & { path?: string }).path ||
+              null;
+          } catch {
+            path = null;
+          }
+          recordRecent(f.name, path);
+        }
       }
       (async () => {
         for (const pdf of pdfs) {
@@ -2120,6 +2139,9 @@ export default function HomePage() {
 
       {/* П.37: окно горячих клавиш с поиском */}
       <ShortcutsDialog />
+
+      {/* v2.1.1 (пдф.txt п.2): окно «Свойства» документа — из меню «Файл» */}
+      <PropertiesDialog />
 
       {/* v2.1.0: окно «Настройки» (тема, язык, горячие клавиши) — из меню «Настройка» */}
       <SettingsDialog />

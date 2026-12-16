@@ -465,10 +465,36 @@ function erasePenStrokesUnderEraser(
   return result;
 }
 
-const FONT_LIST = [
-  "Times New Roman", "Arial", "Helvetica", "Courier New",
-  "Georgia", "Verdana", "Palatino", "Garamond", "Bookman", "Comic Sans MS",
+/* v2.1.1 (пдф.txt п.3): популярные шрифты Windows и Linux (в т.ч. РЕД ОС).
+   Шрифты сгруппированы для селектора (FONT_GROUPS); плоский FONT_LIST
+   сохранён для обратной совместимости. Замечание: при сохранении PDF
+   имена отображаются на стандартные шрифты PDF (см. pdf-utils FONT_MAP),
+   а в редакторе рендерятся системными шрифтами с тем же именем. */
+export const FONT_GROUPS: Array<{ label: string; items: string[] }> = [
+  {
+    label: "Windows",
+    items: [
+      "Times New Roman", "Arial", "Calibri", "Cambria", "Segoe UI",
+      "Tahoma", "Verdana", "Trebuchet MS", "Georgia", "Impact",
+      "Comic Sans MS", "Consolas", "Courier New",
+    ],
+  },
+  {
+    label: "Linux / РЕД ОС",
+    items: [
+      "Liberation Serif", "Liberation Sans", "Liberation Mono",
+      "DejaVu Serif", "DejaVu Sans", "DejaVu Sans Mono",
+      "PT Serif", "PT Sans", "PT Mono",
+      "Noto Serif", "Noto Sans", "Ubuntu",
+    ],
+  },
+  {
+    label: "Классические (PDF)",
+    items: ["Helvetica", "Palatino", "Garamond", "Bookman"],
+  },
 ];
+
+const FONT_LIST = FONT_GROUPS.flatMap((g) => g.items);
 export { FONT_LIST };
 
 const HISTORY_LIMIT = 60;

@@ -5,30 +5,33 @@
  *
  * П.23 — группировка с разделителями: файл/история · поворот · инструменты ·
  * страницы · масштаб · поиск/экспорт.
- * П.24 — прогрессивное раскрытие: второстепенные инструменты собраны в меню
- * «⋯» (Ещё инструменты).
+ * П.24 — прогрессивное раскрытие — v2.1.1 (правка 5): кнопки «⋯ Ещё
+ * инструменты» и «Команды» сняты с панели — все инструменты уже в меню
+ * программы («Инструменты»), палитра команд осталась на Ctrl+K.
  * П.29 — в режиме «Просмотр» инструменты редактирования заблокированы.
  * П.33 — единый набор иконок Lucide 20×20 с одинаковой толщиной линии.
  * П.16 — точечные селекторы zustand вместо подписки на весь store.
+ * v2.1.1 (правка 2): дополнительные инструменты (пипетка, кисти,
+ * подчёркивание/зачёркивание) можно показать на панели галочками в меню.
  */
 
 import React, { useRef, useState, useCallback, useEffect } from 'react';
 import {
   Type, Pipette, ClipboardPaste, Save, FolderOpen, Undo2, Redo2, History, ZoomIn, ZoomOut,
-  FileText, Copy, Trash2, FileOutput, CheckSquare, Square, ImageDown, Eraser,
-  RotateCcw, RotateCw, Wand2, BoxSelect, SunMedium, SlidersHorizontal, Pen,
+  FileText, Copy, Trash2, FileOutput, CheckSquare, Square, Eraser,
+  RotateCcw, RotateCw, BoxSelect, SunMedium, SlidersHorizontal, Pen,
   Highlighter, Underline, StickyNote, Search, Printer, FileDown,
-  FileSpreadsheet, Signature, ChevronUp, ChevronDown, X, FileImage, Crop,
+  FileSpreadsheet, Signature, ChevronUp, ChevronDown, X,
   FileX2, Download, Upload, Layers, SearchX, Loader2,
-  Sun, Moon, Droplets, FilePlus2, MoreHorizontal, Command as CommandIcon, Strikethrough, Scissors,
-  Contrast, CircleSlash, Palette, Scan, Maximize,
+  Sun, Moon, Droplets, FilePlus2, Strikethrough,
+  Scan, Maximize,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Input } from '@/components/ui/input';
@@ -38,14 +41,13 @@ import { Badge } from '@/components/ui/badge';
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter,
 } from '@/components/ui/dialog';
-import { usePdfEditorStore, FONT_LIST } from '@/lib/pdf-store';
+import { usePdfEditorStore, FONT_GROUPS } from '@/lib/pdf-store';
 import { convertAndOpenImages, convertImagesToPdfBytes } from '@/lib/image-to-pdf';
 import { ocrPage } from '@/lib/ocr-client';
 import { useToast } from '@/hooks/use-toast';
 import { t, useLang } from '@/lib/i18n';
 import { recordRecent } from '@/lib/recents';
 import { useToolbarConfig } from '@/lib/toolbar-config';
-import { openCommandPalette } from '@/components/pdf-editor/command-palette';
 import type {
   FlatSearchItem, SignatureTemplate, SearchMatch, TextLineItem, OcrWordItem, FragmentData,
 } from '@/lib/pdf-store';
@@ -82,9 +84,11 @@ interface ToolButtonProps {
   disabled?: boolean;
   colorGroup?: ColorGroup;
   variant?: 'destructive' | 'warning';
+  /** v2.1.1 (пдф.txt п.4): горячая клавиша — показывается в подсказке */
+  kbd?: string;
 }
 
-function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool', variant }: ToolButtonProps) {
+function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool', variant, kbd }: ToolButtonProps) {
   const colors = GROUP_COLORS[colorGroup];
 
   let bgClass = colors.bg;
@@ -131,9 +135,10 @@ function ToolButton({ icon, label, active, onClick, disabled, colorGroup = 'tool
       </TooltipTrigger>
       <TooltipContent
         side="bottom"
-        className="bg-slate-800 text-white rounded-lg shadow-xl border-0 text-xs"
+        className="ed-tooltip flex items-center gap-2"
       >
-        {label}
+        <span>{label}</span>
+        {kbd && <kbd>{kbd}</kbd>}
       </TooltipContent>
     </Tooltip>
   );
@@ -1239,107 +1244,9 @@ function PenEraserSettings() {
   );
 }
 
-// ── MoreMenu («Ещё инструменты», п.24) ────────────────────────────────
-
-function MoreMenu({ editLocked }: { editLocked: boolean }) {
-  useLang();
-  const [open, setOpen] = useState(false);
-  const zoomLevel = usePdfEditorStore((s) => s.zoomLevel);
-  const setActiveTool = usePdfEditorStore((s) => s.setActiveTool);
-  const activeTool = usePdfEditorStore((s) => s.activeTool);
-  const selectedFragment = usePdfEditorStore((s) => s.selectedFragment);
-  const pdfFile = usePdfEditorStore((s) => s.pdfFile);
-  const currentPage = usePdfEditorStore((s) => s.currentPage);
-  const colorMode = usePdfEditorStore((s) => s.pageAdjustments[s.currentPage]?.colorMode);
-  const dispatch = (name: string, detail?: unknown) =>
-    window.dispatchEvent(new CustomEvent(name, { detail }));
-
-  const item = (
-    label: string,
-    icon: React.ReactNode,
-    onClick: () => void,
-    opts?: { disabled?: boolean; active?: boolean }
-  ) => (
-    <button
-      key={label}
-      type="button"
-      disabled={opts?.disabled}
-      onClick={() => {
-        setOpen(false);
-        onClick();
-      }}
-      className={[
-        'w-full flex items-center gap-2.5 px-3 py-1.5 rounded-md text-xs transition-colors text-left',
-        opts?.active
-          ? 'bg-violet-50 text-violet-700'
-          : 'hover:bg-slate-100 text-slate-700',
-        opts?.disabled ? 'opacity-40 cursor-not-allowed' : '',
-      ].join(' ')}
-      aria-label={label}
-    >
-      <span className="text-slate-400">{icon}</span>
-      <span className="flex-1 truncate">{label}</span>
-    </button>
-  );
-
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          title={t('Ещё инструменты')}
-          aria-label={t('Ещё инструменты')}
-          aria-expanded={open}
-          className="inline-flex items-center justify-center w-9 h-9 rounded-lg ring-1 ring-black/[0.04] shadow-[0_1px_2px_rgba(0,0,0,0.04)] bg-slate-50/80 hover:bg-slate-100 text-slate-600 transition-all duration-150 hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-1"
-        >
-          <MoreHorizontal className="w-5 h-5" strokeWidth={ICON_STROKE} />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent className="w-72 p-2 max-h-[420px] overflow-y-auto" side="bottom" align="end">
-        <p className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold px-2 py-1">
-          {t('Ещё инструменты')}
-        </p>
-        {item(t('Пипетка (I)'), <Pipette className="w-4 h-4" />, () => setActiveTool('eyedropper'), { disabled: editLocked || !pdfFile, active: activeTool === 'eyedropper' })}
-        {item(t('Осветление (кисть)'), <Sun className="w-4 h-4" />, () => setActiveTool('lighten'), { disabled: editLocked || !pdfFile, active: activeTool === 'lighten' })}
-        {item(t('Затемнение (кисть)'), <Moon className="w-4 h-4" />, () => setActiveTool('darken'), { disabled: editLocked || !pdfFile, active: activeTool === 'darken' })}
-        {item(t('Сглаживание (кисть)'), <Droplets className="w-4 h-4" />, () => setActiveTool('smooth'), { disabled: editLocked || !pdfFile, active: activeTool === 'smooth' })}
-        {item(t('Подчёркивание'), <Underline className="w-4 h-4" />, () => setActiveTool('underline'), { disabled: editLocked || !pdfFile, active: activeTool === 'underline' })}
-        {item(t('Зачёркивание'), <Strikethrough className="w-4 h-4" />, () => setActiveTool('strikethrough'), { disabled: editLocked || !pdfFile, active: activeTool === 'strikethrough' })}
-
-        <Separator className="my-1.5" />
-
-        {item('−1°', <RotateCcw className="w-4 h-4" />, () => dispatch('pdf-fine-rotate', { detail: { deg: -1 } }), { disabled: editLocked || !pdfFile })}
-        {item('+1°', <RotateCw className="w-4 h-4" />, () => dispatch('pdf-fine-rotate', { detail: { deg: 1 } }), { disabled: editLocked || !pdfFile })}
-
-        <Separator className="my-1.5" />
-
-        {item(t('Автокоррекция'), <Wand2 className="w-4 h-4" />, () => dispatch('pdf-autocorrect'), { disabled: !pdfFile })}
-        {item(t('Яркость / Контраст'), <SunMedium className="w-4 h-4" />, () => dispatch('pdf-manual-adjust'), { disabled: !pdfFile })}
-        {item(t('Оттенки серого'), <Contrast className="w-4 h-4" />, () => { const s = usePdfEditorStore.getState(); s.setPageColorMode(s.currentPage, 'gray'); }, { disabled: !pdfFile, active: colorMode === 'gray' })}
-        {item(t('Чёрно-белый режим'), <CircleSlash className="w-4 h-4" />, () => { const s = usePdfEditorStore.getState(); s.setPageColorMode(s.currentPage, 'bw'); }, { disabled: !pdfFile, active: colorMode === 'bw' })}
-        {item(t('Вернуть цвет (страница)'), <Palette className="w-4 h-4" />, () => { const s = usePdfEditorStore.getState(); s.setPageColorMode(s.currentPage, null); }, { disabled: !pdfFile || !colorMode })}
-        {item(t('Обрезать до выделения'), <Crop className="w-4 h-4" />, () => dispatch('pdf-crop-to-selection'), { disabled: !selectedFragment })}
-        {item(t('Удалить пустых страниц'), <Scissors className="w-4 h-4" />, () => dispatch('pdf-auto-delete-blank'), { disabled: !pdfFile })}
-
-        <Separator className="my-1.5" />
-
-        {item(`${t('Сжать PDF (DPI)')} — 150`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 150 } }), { disabled: !pdfFile })}
-        {item(`${t('Сжать PDF (DPI)')} — 200`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 200 } }), { disabled: !pdfFile })}
-        {item(`${t('Сжать PDF (DPI)')} — 300`, <ImageDown className="w-4 h-4" />, () => dispatch('pdf-compress', { detail: { dpi: 300 } }), { disabled: !pdfFile })}
-        {item(`${t('Экспорт страниц в изображения (ZIP)')} — PNG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'png' } }), { disabled: !pdfFile })}
-        {item(`${t('Экспорт страниц в изображения (ZIP)')} — JPG`, <FileImage className="w-4 h-4" />, () => dispatch('pdf-export-image', { detail: { format: 'jpg' } }), { disabled: !pdfFile })}
-
-        <Separator className="my-1.5" />
-
-        {item(t('Открыть документ в новой вкладке'), <FilePlus2 className="w-4 h-4" />, () => dispatch('pdf-open-dialog'))}
-
-        <Separator className="my-1.5" />
-
-        {item(`${t('Команды (Ctrl+K)')} — ${t('Палитра команд')}`, <CommandIcon className="w-4 h-4" />, () => openCommandPalette())}
-      </PopoverContent>
-    </Popover>
-  );
-}
+// ── v2.1.1 (правка 5): меню «⋯ Ещё инструменты» удалено с панели —
+// все его пункты уже есть в меню программы «Инструменты»;
+// дополнительные инструменты включаются галочками и появляются на панели.
 
 // ── ZoomPresetsPopover (v2.1.0: масштаб до 500 %) ───────────────
 
@@ -1520,11 +1427,24 @@ export function Toolbar() {
     reader.readAsArrayBuffer(pdfs[0]);
   };
 
-  /** Записать файлы в «Недавние» (в Electron — полный путь из File.path) */
+  /**
+   * Записать файлы в «Недавние».
+   * v2.1.1 (правка 1): в Electron ≥ 32 свойство File.path удалено — путь
+   * получаем через webUtils.getPathForFile (preload), иначе «Показать в
+   * папке» и «Отправить по почте» не знают, откуда открыт документ.
+   */
   const recordRecents = (files: File[]) => {
+    const api = (window as unknown as {
+      electronAPI?: { getPathForFile?: (file: File) => string | null };
+    }).electronAPI;
     for (const f of files) {
-      const path = (f as File & { path?: string }).path;
-      recordRecent(f.name, path || null);
+      let path: string | null = null;
+      try {
+        path = api?.getPathForFile?.(f) || (f as File & { path?: string }).path || null;
+      } catch {
+        path = null;
+      }
+      recordRecent(f.name, path);
     }
   };
 
@@ -1770,6 +1690,7 @@ export function Toolbar() {
             <ToolButton
               icon={<Type className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Текст (T)')}
+              kbd="T"
               colorGroup="tool"
               active={activeTool === 'text'}
               onClick={() => setActiveToolSafe('text')}
@@ -1780,6 +1701,7 @@ export function Toolbar() {
             <ToolButton
               icon={<BoxSelect className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Выделить фрагмент (S)')}
+              kbd="S"
               colorGroup="tool"
               active={activeTool === 'crop'}
               onClick={() => setActiveToolSafe('crop')}
@@ -1790,6 +1712,7 @@ export function Toolbar() {
             <ToolButton
               icon={<Pen className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Перо (P)')}
+              kbd="P"
               colorGroup="tool"
               active={activeTool === 'pen'}
               onClick={() => setActiveToolSafe('pen')}
@@ -1802,6 +1725,7 @@ export function Toolbar() {
             <ToolButton
               icon={<Eraser className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Ластик (E)')}
+              kbd="E"
               colorGroup="tool"
               active={activeTool === 'eraser'}
               onClick={() => setActiveToolSafe('eraser')}
@@ -1812,6 +1736,7 @@ export function Toolbar() {
             <ToolButton
               icon={<ClipboardPaste className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Вставить (V)')}
+              kbd="V"
               colorGroup="tool"
               active={activeTool === 'paste'}
               onClick={() => setActiveToolSafe('paste')}
@@ -1831,9 +1756,80 @@ export function Toolbar() {
             <ToolButton
               icon={<Highlighter className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Выделение (H)')}
+              kbd="H"
               colorGroup="tool"
               active={activeTool === 'highlight'}
               onClick={() => setActiveToolSafe('highlight')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+
+          {/* ── v2.1.1 (правка 2): дополнительные инструменты —
+              показываются на панели, если отмечены галочкой в меню
+              «Инструменты → Дополнительные инструменты» ── */}
+          {cfg('eyedropper') && (
+            <ToolButton
+              icon={<Pipette className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Пипетка (I)')}
+              kbd="I"
+              colorGroup="tool"
+              active={activeTool === 'eyedropper'}
+              onClick={() => setActiveToolSafe('eyedropper')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {cfg('lighten') && (
+            <ToolButton
+              icon={<Sun className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Осветление (кисть)')}
+              kbd="L"
+              colorGroup="tool"
+              active={activeTool === 'lighten'}
+              onClick={() => setActiveToolSafe('lighten')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {cfg('darken') && (
+            <ToolButton
+              icon={<Moon className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Затемнение (кисть)')}
+              kbd="D"
+              colorGroup="tool"
+              active={activeTool === 'darken'}
+              onClick={() => setActiveToolSafe('darken')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {cfg('smooth') && (
+            <ToolButton
+              icon={<Droplets className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Сглаживание (кисть)')}
+              kbd="B"
+              colorGroup="tool"
+              active={activeTool === 'smooth'}
+              onClick={() => setActiveToolSafe('smooth')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {cfg('underline') && (
+            <ToolButton
+              icon={<Underline className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Подчёркивание')}
+              kbd="U"
+              colorGroup="tool"
+              active={activeTool === 'underline'}
+              onClick={() => setActiveToolSafe('underline')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {cfg('strikethrough') && (
+            <ToolButton
+              icon={<Strikethrough className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Зачёркивание')}
+              kbd="K"
+              colorGroup="tool"
+              active={activeTool === 'strikethrough'}
+              onClick={() => setActiveToolSafe('strikethrough')}
               disabled={editLocked || !pdfFile}
             />
           )}
@@ -1841,6 +1837,7 @@ export function Toolbar() {
             <ToolButton
               icon={<StickyNote className="w-5 h-5" strokeWidth={ICON_STROKE} />}
               label={t('Заметка (N)')}
+              kbd="N"
               colorGroup="tool"
               active={activeTool === 'sticky'}
               onClick={() => setActiveToolSafe('sticky')}
@@ -1895,11 +1892,17 @@ export function Toolbar() {
                 >
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
-                  {FONT_LIST.map((f) => (
-                    <SelectItem key={f} value={f} className="text-xs">
-                      {f}
-                    </SelectItem>
+                <SelectContent className="max-h-72">
+                  {/* v2.1.1 (пдф.txt п.3): популярные шрифты Windows и Linux/РЕД ОС — сгруппированы */}
+                  {FONT_GROUPS.map((group) => (
+                    <SelectGroup key={group.label}>
+                      <SelectLabel className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">{group.label}</SelectLabel>
+                      {group.items.map((f) => (
+                        <SelectItem key={f} value={f} className="text-xs" style={{ fontFamily: `'${f}', var(--font-sans)` }}>
+                          {f}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
@@ -2044,14 +2047,13 @@ export function Toolbar() {
           {/* ── Spacer ─────────────────────────────────────────────── */}
           <div className="flex-1" />
 
-          {/* ── «Ещё инструменты» (п.24) + Палитра команд ─────────── */}
-          <MoreMenu editLocked={editLocked} />
-          <ToolButton
-            icon={<CommandIcon className="w-5 h-5" strokeWidth={ICON_STROKE} />}
-            label={t('Команды (Ctrl+K)')}
-            colorGroup="zoom"
-            onClick={openCommandPalette}
-          />
+          {/* ── v2.1.1 (правка 5): кнопки «⋯ Ещё инструменты» и «Команды»
+              сняты с панели — эти функции уже есть в меню программы;
+              палитра команд осталась по Ctrl+K ── */}
+
+          {/* ── v2.1.1 (правка 3): диалог «Яркость / Контраст» — раньше
+              компонент не был смонтирован и окно не открывалось вовсе ── */}
+          <ManualAdjustDialog />
 
           {/* ── Hidden file inputs ────────────────────────────────── */}
           <input

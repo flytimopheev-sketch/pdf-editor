@@ -81,24 +81,27 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
+/* v2.1.1 (пдф.txt п.1): тёмная тема осветлена — прежние поверхности
+   (oklch 0.145–0.205, #0b1220) выглядели «чёрным экраном»; новые значения
+   дают читаемый контраст и меньше усталости глаз. */
 .dark {
-  --background: oklch(0.145 0 0);
+  --background: oklch(0.23 0 0);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
+  --card: oklch(0.28 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
+  --popover: oklch(0.28 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
+  --secondary: oklch(0.33 0 0);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
+  --muted: oklch(0.33 0 0);
+  --muted-foreground: oklch(0.74 0 0);
+  --accent: oklch(0.33 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
+  --border: oklch(1 0 0 / 14%);
+  --input: oklch(1 0 0 / 18%);
   /* П.11 ROADMAP: единый фиолетовый акцент для фокуса (ring), тёмная тема */
   --ring: oklch(0.702 0.183 293.541);
   --chart-1: oklch(0.488 0.243 264.376);
@@ -134,31 +137,63 @@
 
 :root {
   --app-header-bg: linear-gradient(to right, #ffffff, rgba(236, 253, 245, 0.5), #ffffff);
+  /* v2.1.1 (пдф.txt п.1): единые токены подсказок (Tooltip) — тёмная плашка
+     на светлом интерфейсе, светлая — на тёмном. Фикс «не читаемых подсказок». */
+  --ed-tooltip-bg: #1e293b;
+  --ed-tooltip-fg: #f8fafc;
+  --ed-tooltip-border: rgba(255, 255, 255, 0.08);
 }
 
-/* Тёмная тема — интерфейс темнеет, «бумага» документа остаётся белой */
+/* Единый класс подсказок: использует токены, а не palette-классы slate,
+   которые переопределяются темами (источник бага контраста). */
+.ed-tooltip {
+  background: var(--ed-tooltip-bg);
+  color: var(--ed-tooltip-fg);
+  border: 1px solid var(--ed-tooltip-border);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+}
+.ed-tooltip kbd {
+  background: color-mix(in srgb, var(--ed-tooltip-fg) 14%, transparent);
+  color: var(--ed-tooltip-fg);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+/* Тёмная тема — интерфейс темнеет, «бумага» документа остаётся белой.
+   v2.1.1 (пдф.txt п.1): палитра осветлена на 1–2 ступени (slate-50 был
+   #0b1220 — «чернильный»; стал #1a2433 — «полуночный»), muted-текст
+   светлее — контраст AA соблюдается. */
 html.dark {
-  --color-slate-50: #0b1220;
-  --color-slate-100: #111a2c;
-  --color-slate-200: #1c2941;
-  --color-slate-300: #2b3b58;
-  --color-slate-400: #64748b;
-  --color-slate-500: #8296b1;
-  --color-slate-600: #a5b4cb;
-  --color-slate-700: #cbd5e1;
-  --color-slate-800: #e2e8f0;
-  --color-slate-900: #f1f5f9;
-  --color-emerald-50: #06251b;
-  --color-emerald-100: #0a3527;
-  --color-emerald-200: #0f4c37;
-  --color-emerald-300: #166a4d;
+  --color-slate-50: #1a2433;
+  --color-slate-100: #212d40;
+  --color-slate-200: #2b3a52;
+  --color-slate-300: #3c5071;
+  --color-slate-400: #7e91ac;
+  --color-slate-500: #90a3bd;
+  --color-slate-600: #b4c3d7;
+  --color-slate-700: #d5e0ec;
+  --color-slate-800: #e5ecf5;
+  --color-slate-900: #f5f9fd;
+  --color-emerald-50: #0b2e23;
+  --color-emerald-100: #0e3a2c;
+  --color-emerald-200: #155039;
+  --color-emerald-300: #1b6a4f;
   --color-emerald-500: #10b981;
   --color-emerald-600: #059669;
   --color-emerald-700: #34d399;
   --color-teal-500: #14b8a6;
   --color-teal-600: #0d9488;
-  --app-header-bg: linear-gradient(to right, #0d1526, rgba(6, 37, 27, 0.6), #0d1526);
+  --app-header-bg: linear-gradient(to right, #1d2a3d, rgba(11, 46, 35, 0.55), #1d2a3d);
   color-scheme: dark;
+  /* v2.1.1 (пдф.txt п.1): подсказки инструментов — светлый контрастный
+     фон на тёмном интерфейсе (было bg-slate-800 text-white, что после
+     переопределения палитры давало белый текст на светлом фоне). */
+  --ed-tooltip-bg: #f1f5f9;
+  --ed-tooltip-fg: #1e293b;
+  --ed-tooltip-border: rgba(30, 41, 59, 0.2);
 }
 
 /* ── Океан: холодный синий ── */

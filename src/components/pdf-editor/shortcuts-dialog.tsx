@@ -47,6 +47,7 @@ export function ShortcutsDialog() {
       { key: "Ctrl + Y", label: t("Вернуть отменённое (Ctrl+Y)") },
       { key: "Ctrl + C", label: t("Копировать (Ctrl+C)") },
       { key: "Ctrl + V", label: t("Вставить (V)") },
+      // v2.1.1 (пдф.txt п.4): горячие клавиши на ВСЕ инструменты
       { key: "T", label: t("Текст (T)") },
       { key: "P", label: t("Перо (P)") },
       { key: "E", label: t("Ластик (E)") },
@@ -54,12 +55,19 @@ export function ShortcutsDialog() {
       { key: "H", label: t("Выделение (H)") },
       { key: "N", label: t("Заметка (N)") },
       { key: "I", label: t("Пипетка (I)") },
+      { key: "V", label: t("Вставить (V)") },
+      { key: "L", label: t("Осветление (кисть)") },
+      { key: "D", label: t("Затемнение (кисть)") },
+      { key: "B", label: t("Сглаживание (кисть)") },
+      { key: "U", label: t("Подчёркивание") },
+      { key: "K", label: t("Зачёркивание") },
+      { key: "Ctrl + Tab / Ctrl + 1…8", label: t("Переключение вкладок документов") },
       { key: "+ / −", label: `${t("Увеличить")} / ${t("Уменьшить")}` },
       { key: "← ↑ ↓ →", label: t("переместить · Shift = крупный шаг · Delete — удалить · Esc — снять выделение").split("·")[0] },
       { key: "Delete", label: t("Удаление фрагмента") },
       { key: "Esc", label: t("Снять выделение") },
     ],
-     
+
     []
   );
 

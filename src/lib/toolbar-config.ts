@@ -38,11 +38,34 @@ export const TOOLBAR_ITEMS: Array<{ id: string; label: string }> = [
   { id: "export", label: "Экспорт Word / Excel" },
 ];
 
+/**
+ * v2.1.1 (правка 2): дополнительные инструменты — в меню «Инструменты →
+ * Дополнительные инструменты» теперь ГАЛОЧКИ: отмеченный инструмент
+ * появляется на панели в окне программы (по умолчанию скрыты, чтобы
+ * не перегружать панель).
+ */
+export const ADDITIONAL_TOOL_ITEMS: Array<{ id: string; label: string }> = [
+  { id: "eyedropper", label: "Пипетка (I)" },
+  { id: "lighten", label: "Осветление (кисть)" },
+  { id: "darken", label: "Затемнение (кисть)" },
+  { id: "smooth", label: "Сглаживание (кисть)" },
+  { id: "underline", label: "Подчёркивание" },
+  { id: "strikethrough", label: "Зачёркивание" },
+];
+
+/** Все элементы тулбара: основные + дополнительные */
+export const ALL_TOOLBAR_ITEMS: Array<{ id: string; label: string }> = [
+  ...TOOLBAR_ITEMS,
+  ...ADDITIONAL_TOOL_ITEMS,
+];
+
 export type ToolbarConfigState = Record<string, boolean>;
 
-const DEFAULT_STATE: ToolbarConfigState = Object.fromEntries(
-  TOOLBAR_ITEMS.map((i) => [i.id, true]),
-);
+const DEFAULT_STATE: ToolbarConfigState = {
+  ...Object.fromEntries(TOOLBAR_ITEMS.map((i) => [i.id, true])),
+  // Дополнительные инструменты по умолчанию скрыты — включаются галочкой в меню
+  ...Object.fromEntries(ADDITIONAL_TOOL_ITEMS.map((i) => [i.id, false])),
+};
 
 function loadState(): ToolbarConfigState {
   try {
@@ -98,6 +121,6 @@ export const useToolbarConfig = create<ToolbarConfigStore>((set, get) => ({
 
 /** Подпись элемента (локализованная) */
 export function toolbarItemLabel(id: string): string {
-  const item = TOOLBAR_ITEMS.find((i) => i.id === id);
+  const item = ALL_TOOLBAR_ITEMS.find((i) => i.id === id);
   return item ? t(item.label) : id;
 }

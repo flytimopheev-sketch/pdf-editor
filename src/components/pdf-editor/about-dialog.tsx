@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { Mail } from "lucide-react";
+import { Mail, Github } from "lucide-react";
 import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -75,12 +75,32 @@ export function AboutDialog() {
               <span className="block text-xs font-medium text-slate-700 truncate">flytimopheev@gmail.com</span>
             </span>
           </a>
+          {/* v2.1.1: ссылка на репозиторий */}
+          <a
+            href="https://github.com/flytimopheev-sketch/pdf-editor"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center gap-2 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-2 hover:bg-slate-100 hover:border-slate-200 transition-colors group"
+          >
+            <span className="h-6 w-6 rounded-md bg-slate-200/70 text-slate-700 flex items-center justify-center shrink-0 group-hover:bg-slate-300/70 transition-colors">
+              <Github className="h-3.5 w-3.5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[9px] uppercase tracking-wider text-slate-500 font-semibold">{t("Исходный код · GitHub")}</span>
+              <span className="block text-xs font-medium text-slate-700 truncate">github.com/flytimopheev-sketch/pdf-editor</span>
+            </span>
+          </a>
           <div className="grid grid-cols-2 gap-1.5">
+            {/* v2.1.1: сетка возможностей обновлена под текущий функционал */}
             {[
-              { dot: "bg-emerald-400", label: t("Слои и история") },
+              { dot: "bg-emerald-400", label: t("Слои и история правок") },
+              { dot: "bg-violet-400", label: t("Вкладки документов (до 8)") },
+              { dot: "bg-sky-400", label: t("Текст, заметки, подписи") },
               { dot: "bg-amber-400", label: t("JPEG / PNG → PDF") },
-              { dot: "bg-violet-400", label: t("Текст и заметки") },
-              { dot: "bg-sky-400", label: t("Сжатие и экспорт") },
+              { dot: "bg-teal-400", label: t("OCR и поиск по тексту") },
+              { dot: "bg-rose-400", label: t("Сжатие и экспорт Word / Excel") },
+              { dot: "bg-indigo-400", label: t("Тёмная и цветовые темы") },
+              { dot: "bg-fuchsia-400", label: t("Горячие клавиши на все инструменты") },
             ].map((f) => (
               <div
                 key={f.label}
