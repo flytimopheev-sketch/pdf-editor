@@ -22,7 +22,7 @@ import {
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
 import { binarizePixels, applyColorModeToPageCanvas } from "@/lib/color-mode";
 import { pageCacheKey, getCachedBitmap, setCachedBitmap } from "@/lib/pdf-cache";
-import { wrapAnnotationLines } from "@/lib/text-metrics";
+import { wrapAnnotationLines, measureAnnotationBlock } from "@/lib/text-metrics";
 import { useToast } from "@/hooks/use-toast";
 import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move } from "lucide-react";
 import { t, useLang } from "@/lib/i18n";
@@ -282,6 +282,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     removeMarkAnnotation: usePdfEditorStore((s) => s.removeMarkAnnotation),
     addTextAnnotation: usePdfEditorStore((s) => s.addTextAnnotation),
     updateTextAnnotation: usePdfEditorStore((s) => s.updateTextAnnotation),
+    removeTextAnnotation: usePdfEditorStore((s) => s.removeTextAnnotation),
     setActiveTool: usePdfEditorStore((s) => s.setActiveTool),
     setPickedColor: usePdfEditorStore((s) => s.setPickedColor),
     setSelectedFragment: usePdfEditorStore((s) => s.setSelectedFragment),
@@ -302,6 +303,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   // the "layer" is pushed once on the first actual move, further moves are silent
   const fragInteractionRef = useRef<{ pushed: boolean; label: string } | null>(null);
   const stickyInteractionRef = useRef<{ pushed: boolean } | null>(null);
+  // v2.1.3: отложенный слой истории для перетаскивания текста
+  const textInteractionRef = useRef<{ pushed: boolean } | null>(null);
 
   const [rendering, setRendering] = useState(false);
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
@@ -316,6 +319,18 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const [textPosition, setTextPosition] = useState<{ x: number; y: number } | null>(null);
   const [editingAnnotation, setEditingAnnotation] = useState<TextAnnotation | null>(null);
   const [textInput, setTextInput] = useState("");
+  // v2.1.3 (пдф.txt п.2): перетаскивание текстовой аннотации.
+  // viaTool — драг начался при активном инструменте «Текст»;
+  // moved — курсор реально сдвинулся (иначе клик открывает редактор).
+  const [draggingText, setDraggingText] = useState<{
+    id: string;
+    offsetX: number;
+    offsetY: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    viaTool: boolean;
+  } | null>(null);
   const [capturing, setCapturing] = useState(false);
 
   // Drop-zone (empty state, primary only): PDF или изображения можно перетащить
@@ -433,6 +448,13 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const myStickyNotes = useMemo(
     () => store.stickyNotes.filter((n) => n.source === source && n.pageIndex === currentPage),
     [store.stickyNotes, source, currentPage]
+  );
+
+  // v2.1.3 (пдф.txt п.2): аннотации текста этой страницы — для хит-теста,
+  // перетаскивания и повторного редактирования
+  const myTextAnnotations = useMemo(
+    () => store.textAnnotations.filter((a) => a.source === source && a.pageIndex === currentPage),
+    [store.textAnnotations, source, currentPage]
   );
 
   const myDrawingStrokes = useMemo(
@@ -825,6 +847,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ctx.save();
       ctx.font = `${scaledFontSize}px ${annotation.font}, serif`;
       ctx.fillStyle = annotation.color;
+      // v2.1.3 (пдф.txt п.2): textBaseline="top" — текст начинается ровно в
+      // точке клика (как в окне ввода и при сохранении), а не строкой выше
+      ctx.textBaseline = "top";
       ctx.globalAlpha = 0.8;
       // Автоперенос по ширине страницы от точки вставки
       const maxWidth = Math.max(40, pageDims.width * scale - annotation.x * scale - 4);
@@ -834,6 +859,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       for (const line of lines) {
         ctx.fillText(line, annotation.x * scale, ty);
         ty += lineHeight;
+      }
+      // v2.1.3: пунктирная рамка у перетаскиваемого текста
+      if (draggingText?.id === annotation.id) {
+        let blockW = 0;
+        try {
+          for (const line of lines) {
+            const w = ctx.measureText(line).width;
+            if (w > blockW) blockW = w;
+          }
+        } catch {}
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(
+          annotation.x * scale - 3,
+          annotation.y * scale - 3,
+          blockW + 6,
+          lines.length * lineHeight + 6,
+        );
       }
       ctx.restore();
     }
@@ -996,6 +1040,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     store.selectedFragment, // v2.1.2 (пдф.txt п.5): перерисовка «муравьёв» захваченного фрагмента
     selectionRect,
     draggingFragment,
+    draggingText, // v2.1.3: пунктирная рамка перетаскиваемого текста
     selectedPlacedId,
     isErasing,
     currentEraserStroke,
@@ -1135,6 +1180,38 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     return null;
   };
 
+  // v2.1.3 (пдф.txt п.2): хит-тест текстовой аннотации по её реальному bbox
+  // (метрики measureText + автоперенос — те же, что в отрисовке и сохранении).
+  // Возвращает аннотацию, если точка (в px канваса) попадает в текст.
+  const hitTestTextAnnotation = (canvasX: number, canvasY: number): TextAnnotation | null => {
+    const cx = canvasX / scale;
+    const cy = canvasY / scale;
+    const measure = document.createElement("canvas").getContext("2d");
+    if (!measure) return null;
+    const pad = 3;
+    // Обход с конца — верхняя аннотация рисуется последней
+    for (let i = myTextAnnotations.length - 1; i >= 0; i--) {
+      const a = myTextAnnotations[i];
+      const fontCss = `${a.fontSize}px ${a.font}, serif`;
+      const maxWidth = Math.max(40, pageDims.width - a.x - 4);
+      let block;
+      try {
+        block = measureAnnotationBlock(measure, a.text, fontCss, maxWidth);
+      } catch {
+        continue;
+      }
+      if (
+        cx >= a.x - pad &&
+        cx <= a.x + block.width + pad &&
+        cy >= a.y - pad &&
+        cy <= a.y + block.height + pad
+      ) {
+        return a;
+      }
+    }
+    return null;
+  };
+
   // ---------- High-resolution fragment capture ----------
   const captureHighResFragment = useCallback(
     async (
@@ -1265,6 +1342,14 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     const docX = coords.x / scale;
     const docY = coords.y / scale;
 
+    // v2.1.3 (пдф.txt п.2): клик по канвасу закрывает открытый редактор текста.
+    // Кнопки OK/Отмена/Удалить — HTML-оверлей над канвасом, до сюда не доходят.
+    if (textPosition) {
+      setTextPosition(null);
+      setTextInput("");
+      setEditingAnnotation(null);
+    }
+
     // PRIORITY 0: Check resize handles on selected fragment
     if (selectedPlacedId && !activeTool) {
       const frag = store.placedFragments.find((f) => f.id === selectedPlacedId);
@@ -1339,6 +1424,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         store.bringFragmentToFront(hitFragment.id);
         return;
       }
+
+      // v2.1.3 (пдф.txt п.2): клик/перетаскивание текстовой аннотации.
+      // Клик без движения откроет редактор (см. handleMouseUp),
+      // движение — переместит текст.
+      const hitText = hitTestTextAnnotation(coords.x, coords.y);
+      if (hitText) {
+        textInteractionRef.current = { pushed: false };
+        setDraggingText({
+          id: hitText.id,
+          offsetX: docX - hitText.x,
+          offsetY: docY - hitText.y,
+          startX: coords.x,
+          startY: coords.y,
+          moved: false,
+          viaTool: false,
+        });
+        e.preventDefault();
+        return;
+      }
     }
 
     // PRIORITY 3: Deselect if clicking empty area (and no tool active)
@@ -1356,6 +1460,24 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         endY: coords.y,
       });
     } else if (activeTool === "text") {
+      // v2.1.3 (пдф.txt п.2): клик по СУЩЕСТВУЮЩЕМУ тексту инструментом «Текст»
+      // больше не создаёт дубликат поверх — начинается перетаскивание;
+      // клик без движения откроет редактор (см. handleMouseUp).
+      const hitText = hitTestTextAnnotation(coords.x, coords.y);
+      if (hitText) {
+        textInteractionRef.current = { pushed: false };
+        setDraggingText({
+          id: hitText.id,
+          offsetX: docX - hitText.x,
+          offsetY: docY - hitText.y,
+          startX: coords.x,
+          startY: coords.y,
+          moved: false,
+          viaTool: true,
+        });
+        e.preventDefault();
+        return;
+      }
       setTextPosition({ x: docX, y: docY });
       setTextInput("");
       setEditingAnnotation(null);
@@ -1436,6 +1558,27 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         x: docX - stickyDragState.offsetX,
         y: docY - stickyDragState.offsetY,
       }, { silent: true });
+      return;
+    }
+
+    // v2.1.3 (пдф.txt п.2): перетаскивание текстовой аннотации
+    if (draggingText) {
+      const dx = coords.x - draggingText.startX;
+      const dy = coords.y - draggingText.startY;
+      if (!draggingText.moved && Math.sqrt(dx * dx + dy * dy) > 3) {
+        setDraggingText((prev) => (prev ? { ...prev, moved: true } : prev));
+      }
+      const target = store.textAnnotations.find((a) => a.id === draggingText.id);
+      if (target) {
+        if (textInteractionRef.current && !textInteractionRef.current.pushed) {
+          store.pushHistory("Перемещение текста");
+          textInteractionRef.current.pushed = true;
+        }
+        store.updateTextAnnotation(draggingText.id, {
+          x: coords.x / scale - draggingText.offsetX,
+          y: coords.y / scale - draggingText.offsetY,
+        }, { silent: true });
+      }
       return;
     }
 
@@ -1528,6 +1671,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // Sticky drag finished
     if (stickyDragState) {
       setStickyDragState(null);
+      return;
+    }
+
+    // v2.1.3 (пдф.txt п.2): конец перетаскивания текста.
+    // Клик без движения = открыть редактор аннотации.
+    if (draggingText) {
+      const { id, moved } = draggingText;
+      textInteractionRef.current = null;
+      setDraggingText(null);
+      if (!moved) {
+        const ann = usePdfEditorStore
+          .getState()
+          .textAnnotations.find((a) => a.id === id);
+        if (ann) {
+          setEditingAnnotation(ann);
+          setTextPosition({ x: ann.x, y: ann.y });
+          setTextInput(ann.text);
+        }
+      }
       return;
     }
 
@@ -1734,8 +1896,11 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
       if (e.key === "Escape") {
         setTextPosition(null);
+        setTextInput("");
+        setEditingAnnotation(null);
         setSelectionRect(null);
         setDraggingFragment(null);
+        setDraggingText(null);
         setSelectedPlacedId(null);
         setResizingFragment(null);
         setStickyDragState(null);
@@ -1985,6 +2150,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     if (isPenDrawing) return "crosshair";
     if (isMarkDrawing) return "crosshair";
     if (draggingFragment) return "grabbing";
+    if (draggingText) return "grabbing";
     if (stickyDragState) return "grabbing";
     if (selectedPlacedId && !activeTool) return "default";
     switch (activeTool) {
@@ -2017,17 +2183,27 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   };
 
   const handleMouseMoveCursor = (e: React.MouseEvent) => {
-    if (draggingFragment || activeTool || stickyDragState) return;
+    if (draggingFragment || draggingText || stickyDragState) return;
     const coords = getCanvasCoords(e);
     const hitFrag = hitTestFragment(coords.x, coords.y);
     const hitSticky = hitTestStickyNote(coords.x, coords.y);
+    // v2.1.3 (пдф.txt п.2): текст хит-тестим без инструмента и в режиме «Текст» —
+    // в обоих случаях его можно перетащить (клик — редактирование)
+    const hitText =
+      !hitFrag && !hitSticky && (!activeTool || activeTool === "text")
+        ? hitTestTextAnnotation(coords.x, coords.y)
+        : null;
     const canvas = canvasRef.current;
     if (canvas) {
+      // Базовый курсор инструмента (getCursor) сохраняется, когда под курсором
+      // нет интерактивного объекта
       canvas.style.cursor = hitFrag
         ? "move"
         : hitSticky
         ? "grab"
-        : "default";
+        : hitText
+        ? "move"
+        : getCursor();
     }
   };
 
@@ -2036,7 +2212,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     if (!activeTool) return null;
     switch (activeTool) {
       case "text":
-        return t("📝 Текст — кликните для добавления");
+        return t("📝 Текст — клик для вставки; клик по готовому тексту — редактирование, перетаскивание — перемещение");
       case "eyedropper":
         return t("💧 Пипетка — кликните для выбора цвета");
       case "crop":
@@ -2325,8 +2501,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             <div
               className="absolute z-20"
               style={{
-                left: textPosition.x * scale + 16,
-                top: textPosition.y * scale + 16,
+                // v2.1.3 (пдф.txt п.2): окно ввода ровно в точке клика —
+                // раньше сдвиг +16px уводил текст «куда-то рядом»
+                left: textPosition.x * scale,
+                top: textPosition.y * scale,
               }}
             >
               <div className="bg-white rounded-xl shadow-xl ring-1 ring-slate-200/80 p-2 border border-slate-200/50">
@@ -2392,11 +2570,28 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                     onClick={() => {
                       setTextPosition(null);
                       setTextInput("");
+                      setEditingAnnotation(null);
                     }}
                     className="text-[10px] bg-slate-100 text-slate-600 px-3 py-1 rounded-lg hover:bg-slate-200 font-medium transition-colors"
                   >
                     Отмена
                   </button>
+                  {editingAnnotation && (
+                    <button
+                      onClick={() => {
+                        // removeTextAnnotation сам кладёт слой истории «Удаление текста»
+                        if (editingAnnotation) {
+                          store.removeTextAnnotation(editingAnnotation.id);
+                        }
+                        setTextPosition(null);
+                        setTextInput("");
+                        setEditingAnnotation(null);
+                      }}
+                      className="text-[10px] bg-red-50 text-red-600 px-3 py-1 rounded-lg hover:bg-red-100 font-medium transition-colors ml-auto"
+                    >
+                      {t("Удалить")}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

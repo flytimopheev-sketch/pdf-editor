@@ -106,8 +106,8 @@ export function PropertiesDialog() {
           if (str(info.Title)) extra.push({ label: t("Заголовок"), value: str(info.Title) });
           if (str(info.Author)) extra.push({ label: t("Автор"), value: str(info.Author) });
           if (str(info.Subject)) extra.push({ label: t("Тема документа"), value: str(info.Subject) });
-          if (str(info.Creator)) extra.push({ label: t("Приложение (Creator)"), value: str(info.Creator) });
-          if (str(info.Producer)) extra.push({ label: t("Производитель (Producer)"), value: str(info.Producer) });
+          // v2.1.3 (пдф.txt п.3): строки «Приложение (Creator)» и
+          // «Производитель (Producer)» убраны по запросу пользователя
           const created = formatPdfDate(str(info.CreationDate));
           if (created) extra.push({ label: t("Дата создания"), value: created, mono: true });
           const modified = formatPdfDate(str(info.ModDate));

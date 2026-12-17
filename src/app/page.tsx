@@ -66,10 +66,15 @@ function dataUrlToBytes(dataUrl: string): Uint8Array {
 
 /**
  * П.28 (сохранение): цвет фона страницы под штрихом ластика.
- * Сэмплы берутся с краёв штриха на уже собранном канвасе (регулировка
- * яркости применена) — так заплатка сливается с реальным фоном.
+ * v2.1.3 (пдф.txt п.1): раньше цвета усреднялись — на странице с текстом
+ * в сэмплы попадали тёмные пиксели букв, заплатка получалась серой:
+ * «на экране стирает чисто, а после сохранения серые пятна».
+ * Экранный ластик (canvas-viewer, v2.1.2) уже брал САМЫЙ ЧАСТЫЙ цвет
+ * (моду) — теперь сохранение использует тот же алгоритм, поэтому
+ * заплатки в файле совпадают с превью. Кэш убран: каждый штрих
+ * сэмплируется один раз за сборку, а кэш между сохранениями давал
+ * устаревшие цвета после изменения яркости/режима цвета.
  */
-const eraserBgSaveCache = new Map<string, string>();
 function sampleEraserBgForSave(
   compCanvas: HTMLCanvasElement,
   pageNum: number,
@@ -78,33 +83,49 @@ function sampleEraserBgForSave(
   radiusPx: number,
   renderScale: number,
 ): string {
-  const cacheKey = `${pageNum}|${strokeId}|${points.length}|${Math.round(radiusPx)}`;
-  const cached = eraserBgSaveCache.get(cacheKey);
-  if (cached) return cached;
+  void pageNum;
+  void strokeId;
   const fallback = "white";
   const ctx = compCanvas.getContext("2d");
   if (!ctx || points.length === 0) return fallback;
   try {
-    let r = 0, g = 0, b = 0, n = 0;
+    // Мода сэмпла: квантование до шага 16 склеивает близкие оттенки,
+    // поэтому шум скана не дробит статистику, а тёмные буквы (редкий
+    // цвет) не тянут результат к серому.
+    const freq = new Map<number, { n: number; r: number; g: number; b: number }>();
     const step = Math.max(1, Math.floor(points.length / 10));
     const off = Math.max(2, radiusPx * 1.35);
+    const Q = 16;
+    let total = 0;
     for (let i = 0; i < points.length; i += step) {
       const cx = points[i].x * renderScale;
       const cy = points[i].y * renderScale;
-      const offsets: Array<[number, number]> = [[off, 0], [-off, 0], [0, off], [0, -off]];
+      const offsets: Array<[number, number]> = [
+        [off, 0], [-off, 0], [0, off], [0, -off],
+        [off, off], [-off, -off], [off, -off], [-off, off],
+      ];
       for (const [ox, oy] of offsets) {
         const x = Math.round(cx + ox);
         const y = Math.round(cy + oy);
         if (x < 0 || y < 0 || x >= compCanvas.width || y >= compCanvas.height) continue;
         const d = ctx.getImageData(x, y, 1, 1).data;
-        r += d[0]; g += d[1]; b += d[2]; n++;
+        if (d[3] < 32) continue; // прозрачные пиксели не учитываем
+        const q = ((d[0] / Q) | 0) * 10000 + ((d[1] / Q) | 0) * 100 + ((d[2] / Q) | 0);
+        const cur = freq.get(q);
+        if (cur) {
+          cur.n++; cur.r += d[0]; cur.g += d[1]; cur.b += d[2];
+        } else {
+          freq.set(q, { n: 1, r: d[0], g: d[1], b: d[2] });
+        }
+        total++;
       }
     }
-    if (n === 0) return fallback;
-    const color = `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
-    if (eraserBgSaveCache.size > 600) eraserBgSaveCache.clear();
-    eraserBgSaveCache.set(cacheKey, color);
-    return color;
+    if (total === 0 || freq.size === 0) return fallback;
+    let best = null as null | { n: number; r: number; g: number; b: number };
+    for (const v of freq.values()) {
+      if (!best || v.n > best.n) best = v;
+    }
+    return `rgb(${Math.round(best!.r / best!.n)}, ${Math.round(best!.g / best!.n)}, ${Math.round(best!.b / best!.n)})`;
   } catch {
     return fallback;
   }
@@ -650,10 +671,14 @@ async function compositePageCanvas(
   }
 
   // 6. Text annotations — автоперенос по ширине страницы (п.27)
+  // v2.1.3 (пдф.txt п.2): textBaseline="top" — текст начинается ТОЧНО в точке
+  // клика (верхний левый угол), как в редакторе и как в renderTextToPng.
+  // Раньше базовая линия была в точке клика и текст «уезжал» на строку выше.
   for (const a of textAnnotations) {
     ctx.save();
     ctx.font = `${a.fontSize * renderScale}px ${a.font}, sans-serif`;
     ctx.fillStyle = a.color;
+    ctx.textBaseline = "top";
     ctx.globalAlpha = 0.8;
     const maxWidth = Math.max(40, pw * renderScale - a.x * renderScale - 4);
     const lines = wrapAnnotationLines(ctx, a.text, maxWidth);

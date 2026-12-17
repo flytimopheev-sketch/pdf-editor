@@ -231,8 +231,6 @@ const EN: Record<string, string> = {
   "Заголовок": "Title",
   "Автор": "Author",
   "Тема документа": "Subject",
-  "Приложение (Creator)": "Application (Creator)",
-  "Производитель (Producer)": "Producer",
   "Дата создания": "Created",
   "Дата изменения": "Modified",
   "Путь к файлу": "File path",
@@ -536,7 +534,9 @@ const EN: Record<string, string> = {
   "💧 Сглаживание — размывает шум и зерно скана": "Smooth — blurs scan noise and grain",
   "📋 Вставка — кликните для вставки (или Ctrl+V)": "Paste — click to paste (or Ctrl+V)",
   "📌 Заметка — кликните для добавления заметки": "Note — click to add a sticky note",
-  "📝 Текст — кликните для добавления": "Text — click to add text",
+  "📝 Текст — клик для вставки; клик по готовому тексту — редактирование, перетаскивание — перемещение":
+    "Text — click to insert; click existing text to edit, drag to move",
+  "Перемещение текста": "Move text",
   "🟢 Выделение — выделите область для подсветки": "Highlight — drag a region to highlight",
   "🧽 Ластик — ведите, чтобы стереть рисунок и текст": "Eraser — drag to erase drawings and text",
   "🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)":

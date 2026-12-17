@@ -319,7 +319,7 @@ export interface PdfEditorState {
   setFontSize: (size: number) => void;
   setTextColor: (color: string) => void;
   addTextAnnotation: (annotation: TextAnnotation) => void;
-  updateTextAnnotation: (id: string, updates: Partial<TextAnnotation>) => void;
+  updateTextAnnotation: (id: string, updates: Partial<TextAnnotation>, opts?: { silent?: boolean; key?: string }) => void;
   removeTextAnnotation: (id: string) => void;
   setPickedColor: (color: string) => void;
   setSelectedFragment: (fragment: FragmentData | null) => void;
@@ -1235,8 +1235,10 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     get().pushHistory(t("Добавление текста"));
     set((s) => ({ textAnnotations: [...s.textAnnotations, a] }));
   },
-  updateTextAnnotation: (id, u) => {
-    get().pushHistory(t("Изменение текста"), { key: `text-${id}` });
+  updateTextAnnotation: (id, u, opts) => {
+    if (!opts?.silent) {
+      get().pushHistory(t("Изменение текста"), { key: opts?.key });
+    }
     set((s) => ({
       textAnnotations: s.textAnnotations.map((a) => a.id === id ? { ...a, ...u } : a),
     }));
