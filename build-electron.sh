@@ -209,7 +209,9 @@ Name=Редактор PDF
 GenericName=Редактор PDF-документов
 Comment=Редактирование PDF: слои, текст, подписи, OCR
 Exec=\$APP_DIR/run.sh %f
-Icon=pdf-editor
+# v2.1.2 (пдф.txt п.2): абсолютный путь — ярлык не зависит от устаревшего
+# кэша тем (источник «старого логотипа» в меню Пуск)
+Icon=/usr/share/pixmaps/pdf-editor.png
 Terminal=false
 Type=Application
 Categories=Office;Graphics;Viewer;
@@ -220,8 +222,11 @@ EOF
 
 chmod 644 /usr/share/applications/\$APP_NAME.desktop
 
-# Обновляем кэши (не критично при ошибке)
+# Обновляем кэши (не критично при ошибке).
+# v2.1.2 (пдф.txt п.2): сначала сбрасываем кэш иконок — окружения могли
+# продолжать показывать старый логотип из icon-theme.cache
 update-desktop-database /usr/share/applications 2>/dev/null || true
+rm -f /usr/share/icons/hicolor/icon-theme.cache 2>/dev/null || true
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 
 echo ""
@@ -250,6 +255,7 @@ rm -f /usr/share/icons/hicolor/scalable/apps/pdf-editor-symbolic.svg
 rm -f /usr/share/pixmaps/pdf-editor.png
 rm -rf /opt/pdf-editor
 update-desktop-database /usr/share/applications 2>/dev/null || true
+rm -f /usr/share/icons/hicolor/icon-theme.cache 2>/dev/null || true
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || true
 echo "✓ Редактор PDF удалён"
 UNINSTALL

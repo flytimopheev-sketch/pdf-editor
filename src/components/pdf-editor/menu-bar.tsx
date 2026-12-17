@@ -502,11 +502,11 @@ export function MenuBar() {
           danger
           onClick={() => {
             close();
-            const s = usePdfEditorStore.getState();
-            if (s.selectedFragment) {
-              const id = (s.selectedFragment as unknown as { id?: string }).id;
-              if (id) s.removePlacedFragment(id);
-            }
+            // v2.1.2 (пдф.txt п.6): раньше брали id у захваченного фрагмента
+            // (его там нет) — команда ничего не делала. Теперь решение
+            // принимает канвас: удалит выделенный на странице фрагмент,
+            // а при простом выделении снимет пунктир.
+            window.dispatchEvent(new CustomEvent("pdf-delete-selected"));
           }}
         />
         <MenuSep />

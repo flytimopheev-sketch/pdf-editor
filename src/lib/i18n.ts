@@ -517,6 +517,31 @@ const EN: Record<string, string> = {
     "Share: copy the file path, show the file in the folder or compose an email.",
   "Подсказка: полный список сочетаний клавиш — «Настройка → Настройки → Горячие клавиши», быстрые команды — Ctrl+K.":
     "Tip: the full shortcut list is in Settings → Keyboard shortcuts; quick commands — Ctrl+K.",
+
+  // ── v2.1.2 (пдф.txt п.3): недостающие переводы ──
+  "Закрыть документ без сохранения?": "Close the document without saving?",
+  "Несохранённые изменения будут потеряны.": "Unsaved changes will be lost.",
+  "Настройки": "Settings",
+  "Печать": "Print",
+  "На передний план": "Bring to front",
+  "Открыть PDF или изображение (JPEG / PNG → PDF). Откроется в новой вкладке":
+    "Open a PDF or an image (JPEG / PNG → PDF). Opens in a new tab",
+  "Подчёркивание — выделите область для подчёркивания": "Underline — drag a region to underline",
+  "⏳ Захвачен фрагмент высокого качества...": "Capturing a high-quality fragment…",
+  "☀️ Осветление — ведите кистью по тёмным местам": "Lighten — brush over dark areas",
+  "✂️ Выделение — выделите фрагмент": "Select — drag to select a fragment",
+  "✏️ Карандаш — рисуйте свободные линии": "Pencil — draw freehand lines",
+  "🌙 Затемнение — ведите кистью по светлым местам": "Darken — brush over light areas",
+  "💧 Пипетка — кликните для выбора цвета": "Eyedropper — click to pick a color",
+  "💧 Сглаживание — размывает шум и зерно скана": "Smooth — blurs scan noise and grain",
+  "📋 Вставка — кликните для вставки (или Ctrl+V)": "Paste — click to paste (or Ctrl+V)",
+  "📌 Заметка — кликните для добавления заметки": "Note — click to add a sticky note",
+  "📝 Текст — кликните для добавления": "Text — click to add text",
+  "🟢 Выделение — выделите область для подсветки": "Highlight — drag a region to highlight",
+  "🧽 Ластик — ведите, чтобы стереть рисунок и текст": "Eraser — drag to erase drawings and text",
+  "🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)":
+    "Eraser — erases pen strokes and masks PDF content (Ctrl+Z to undo)",
+  "Слои и отмена": "Layers and undo",
 };
 
 let currentLang: Lang = "ru";

@@ -53,7 +53,9 @@ Name=Редактор PDF
 GenericName=Редактор PDF-документов
 Comment=Редактирование PDF: слои, текст, подписи, OCR
 Exec=/opt/pdf-editor/run.sh %f
-Icon=pdf-editor
+# v2.1.2 (пдф.txt п.2): абсолютный путь к иконке — ярлык не зависит от
+# устаревшего кэша тем (источник «старого логотипа» в меню Пуск)
+Icon=/usr/share/pixmaps/pdf-editor.png
 Terminal=false
 Type=Application
 Categories=Office;Graphics;Viewer;
@@ -64,6 +66,9 @@ EOF
 
 %post
 update-desktop-database /usr/share/applications 2>/dev/null || :
+# v2.1.2 (пдф.txt п.2): принудительно сбрасываем кэш иконок — без этого
+# окружения (GNOME/KDE) могли показывать СТАРЫЙ логотип из icon-theme.cache
+rm -f /usr/share/icons/hicolor/icon-theme.cache 2>/dev/null || :
 gtk-update-icon-cache -f /usr/share/icons/hicolor 2>/dev/null || :
 
 %files

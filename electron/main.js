@@ -176,7 +176,10 @@ function createWindow() {
     minWidth: 800,
     minHeight: 600,
     title: "Редактор PDF",
-    icon: path.join(APP_DIR, "app", "app-icon-square.png"),
+    // v2.1.2 (пдф.txt п.2): иконка окна — текущий логотип (logo-new2,
+    // прозрачные углы). Прежний app-icon-square.png был «матовым» вариантом
+    // и у части окружений выглядел как старый значок в панели задач.
+    icon: path.join(APP_DIR, "app", "logo-new2.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

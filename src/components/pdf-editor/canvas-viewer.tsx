@@ -112,23 +112,45 @@ function sampleBackgroundColor(
   const ctx = pageCanvas.getContext("2d");
   if (!ctx) return fallback;
   try {
-    let r = 0, g = 0, b = 0, n = 0;
+    // v2.1.2 (пдф.txt п.4): раньше цвета усреднялись — на странице с текстом
+    // в сэмплы попадали тёмные пиксели букв, и ластик «стирал серым».
+    // Теперь берём САМЫЙ ЧАСТЫЙ цвет (моду) сэмпла: на белой странице это
+    // белый, на сером скане — цвет бумаги. Квантование до шага 16 склеивает
+    // близкие оттенки, поэтому шум скана не дробит статистику.
+    const freq = new Map<number, { n: number; r: number; g: number; b: number }>();
     const step = Math.max(1, Math.floor(points.length / 10));
     const off = Math.max(2, radiusPx * 1.35);
+    const Q = 16;
+    let total = 0;
     for (let i = 0; i < points.length; i += step) {
       const cx = points[i].x * scale;
       const cy = points[i].y * scale;
-      const offsets: Array<[number, number]> = [[off, 0], [-off, 0], [0, off], [0, -off]];
+      const offsets: Array<[number, number]> = [
+        [off, 0], [-off, 0], [0, off], [0, -off],
+        [off, off], [-off, -off], [off, -off], [-off, off],
+      ];
       for (const [ox, oy] of offsets) {
         const x = Math.round(cx + ox);
         const y = Math.round(cy + oy);
         if (x < 0 || y < 0 || x >= pageCanvas.width || y >= pageCanvas.height) continue;
         const d = ctx.getImageData(x, y, 1, 1).data;
-        r += d[0]; g += d[1]; b += d[2]; n++;
+        if (d[3] < 32) continue; // прозрачные пиксели не учитываем
+        const q = ((d[0] / Q) | 0) * 10000 + ((d[1] / Q) | 0) * 100 + ((d[2] / Q) | 0);
+        const cur = freq.get(q);
+        if (cur) {
+          cur.n++; cur.r += d[0]; cur.g += d[1]; cur.b += d[2];
+        } else {
+          freq.set(q, { n: 1, r: d[0], g: d[1], b: d[2] });
+        }
+        total++;
       }
     }
-    if (n === 0) return fallback;
-    const color = `rgb(${Math.round(r / n)}, ${Math.round(g / n)}, ${Math.round(b / n)})`;
+    if (total === 0 || freq.size === 0) return fallback;
+    let best = null as null | { n: number; r: number; g: number; b: number };
+    for (const v of freq.values()) {
+      if (!best || v.n > best.n) best = v;
+    }
+    const color = `rgb(${Math.round(best!.r / best!.n)}, ${Math.round(best!.g / best!.n)}, ${Math.round(best!.b / best!.n)})`;
     if (eraserBgCache.size > 500) eraserBgCache.clear();
     eraserBgCache.set(cacheKey, color);
     return color;
@@ -898,6 +920,34 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ctx.fillStyle = "rgba(59, 130, 246, 0.08)";
       ctx.fillRect(sx, sy, sw, sh);
       ctx.restore();
+    } else if (
+      store.selectedFragment &&
+      // v2.1.2 (пдф.txt п.5): пунктирная рамка захваченного фрагмента не
+      // исчезает после отпускания мыши — рисуем её, пока выбор не сброшен
+      // (Escape / клик по другому инструменту / смена страницы).
+      store.selectedFragment.sourcePageIndex === currentPage &&
+      store.selectedFragment.sourceFileName ===
+        (source === "primary" ? store.fileName : store.secondaryFileName)
+    ) {
+      const sf = store.selectedFragment;
+      ctx.save();
+      ctx.strokeStyle = "#3b82f6";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 3]);
+      ctx.strokeRect(
+        sf.x * scale,
+        sf.y * scale,
+        sf.width * scale,
+        sf.height * scale,
+      );
+      ctx.fillStyle = "rgba(59, 130, 246, 0.06)";
+      ctx.fillRect(
+        sf.x * scale,
+        sf.y * scale,
+        sf.width * scale,
+        sf.height * scale,
+      );
+      ctx.restore();
     }
 
     // --- Область кисти под курсором (ластик / осветление / затемнение / сглаживание / перо) ---
@@ -943,6 +993,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     store.stickyNotes,
     store.flatSearchItems,
     store.searchCurrentMatchIndex,
+    store.selectedFragment, // v2.1.2 (пдф.txt п.5): перерисовка «муравьёв» захваченного фрагмента
     selectionRect,
     draggingFragment,
     selectedPlacedId,
@@ -1440,8 +1491,16 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
     // Drawing selection rect (crop, highlight, underline, strikethrough)
     if (isDrawing && (activeTool === "crop" || isMarkDrawing)) {
+      // v2.1.2 (пдф.txt п.5): не даём выделению выйти за края страницы —
+      // раньше «выделение до краёв вылетало» и захват фрагмента ломался
       setSelectionRect((prev) =>
-        prev ? { ...prev, endX: coords.x, endY: coords.y } : null
+        prev
+          ? {
+              ...prev,
+              endX: Math.min(Math.max(coords.x, 0), canvasSize.width),
+              endY: Math.min(Math.max(coords.y, 0), canvasSize.height),
+            }
+          : null,
       );
     }
 
@@ -1682,6 +1741,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         setStickyDragState(null);
         setEditingStickyId(null);
         st.setActiveTool(null);
+        // v2.1.2 (пдф.txt п.5): Escape также снимает пунктир захваченного
+        // фрагмента (буфер обмена при этом не трогаем — вставка доступна)
+        st.setSelectedFragment(null);
         return;
       }
 
@@ -1879,7 +1941,25 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // v2.1.2 (пдф.txt п.6): «Правка → Удалить выделенный фрагмент».
+    // Раньше меню брало id у захваченного фрагмента (его там нет) и
+    // команда ничего не делала. Теперь: выделенный на странице фрагмент
+    // удаляется, а «муравьи» простого выделения снимаются.
+    const onDeleteSelected = () => {
+      const st = usePdfEditorStore.getState();
+      if (selectedPlacedId) {
+        st.removePlacedFragment(selectedPlacedId);
+        setSelectedPlacedId(null);
+        setDraggingFragment(null);
+        return;
+      }
+      if (st.selectedFragment) st.setSelectedFragment(null);
+    };
+    window.addEventListener("pdf-delete-selected", onDeleteSelected);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("pdf-delete-selected", onDeleteSelected);
+    };
   }, [
     zoom,
     pasteAt,
@@ -2050,19 +2130,20 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           <div className="flex flex-wrap justify-center gap-2 mt-6 max-w-md">
             <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Поворот и выравнивание
+              {/* v2.1.2 (пдф.txt п.3): чипы приветствия переведены */}
+              {t("Поворот и выравнивание")}
             </div>
             <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
-              Текст и заметки
+              {t("Текст и заметки")}
             </div>
             <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              JPEG / PNG → PDF
+              {t("JPEG / PNG → PDF")}
             </div>
             <div className="flex items-center gap-1.5 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200/60 shadow-sm text-xs text-slate-400">
               <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-              Слои и отмена
+              {t("Слои и отмена")}
             </div>
           </div>
         </div>
@@ -2072,7 +2153,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             <div className="absolute top-2 right-2 z-10">
               <div className="flex items-center gap-1.5 bg-slate-800/80 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full">
                 <Loader2 className="h-3 w-3 animate-spin" />
-                t("Загрузка...")
+                {t("Загрузка...")}
               </div>
             </div>
           )}

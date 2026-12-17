@@ -351,7 +351,7 @@ export interface PdfEditorState {
   /** Переключиться на вкладку (текущая сохраняется в снимок) */
   switchTab: (tabId: string) => Promise<void>;
   /** Закрыть вкладку; confirmUnsaved — колбэк подтверждения (true = закрывать) */
-  closeTab: (tabId: string, confirmUnsaved?: () => boolean) => Promise<void>;
+  closeTab: (tabId: string, confirmUnsaved?: () => boolean) => Promise<boolean>;
   /** Синхронизировать имя/несохранённость активной вкладки из живого состояния */
   syncActiveTab: () => void;
   /** Следующая/предыдущая вкладка (Ctrl+Tab / Ctrl+Shift+Tab) */
@@ -1104,16 +1104,18 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     if (snap.pdfFile) void rebuildPrimaryDoc();
   },
 
-  /** Закрыть вкладку */
+  /** Закрыть вкладку. Возвращает true, если вкладка действительно закрыта
+   *  (v2.1.2, пдф.txt п.7: уведомление «Вкладка закрыта» — только при
+   *  фактическом закрытии, а не при отмене подтверждения). */
   closeTab: async (tabId: string, confirmUnsaved?: () => boolean) => {
     const s = get();
     const idx = s.tabs.findIndex((tab) => tab.id === tabId);
-    if (idx === -1) return;
+    if (idx === -1) return false;
     const isActive = tabId === s.activeTabId;
     const isUnsaved = isActive
       ? s.hasUnsavedChanges
       : (tabSnapshots.get(tabId)?.hasUnsavedChanges ?? false);
-    if (isUnsaved && confirmUnsaved && !confirmUnsaved()) return;
+    if (isUnsaved && confirmUnsaved && !confirmUnsaved()) return false;
     if (isActive) {
       const rest = s.tabs.filter((tab) => tab.id !== tabId);
       tabSnapshots.delete(tabId);
@@ -1123,7 +1125,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         // Последняя вкладка — сброс в чистую
         const freshId = genTabId();
         set({ tabs: [{ id: freshId, name: "", unsaved: false }], activeTabId: freshId, docVersion: s.docVersion + 1, ...emptyDocPatch() });
-        return;
+        return true;
       }
       const nextIdx = Math.min(idx, rest.length - 1);
       const next = rest[nextIdx];
@@ -1144,6 +1146,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       tabSnapshots.delete(tabId);
       set({ tabs: s.tabs.filter((tab) => tab.id !== tabId) });
     }
+    return true;
   },
 
   /** Ctrl+Tab / Ctrl+Shift+Tab — цикл по вкладкам */

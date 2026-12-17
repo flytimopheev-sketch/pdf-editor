@@ -70,8 +70,10 @@ export function TabStrip() {
   const handleCloseClick = useCallback(
     (e: React.MouseEvent, id: string) => {
       e.stopPropagation();
-      void closeTab(id, confirmUnsaved).then(() => {
-        toast({ title: t("Вкладка закрыта") });
+      void closeTab(id, confirmUnsaved).then((closed) => {
+        // v2.1.2 (пдф.txt п.7): уведомление — только если вкладка реально закрыта,
+        // а не когда пользователь нажал «Отмена» в подтверждении.
+        if (closed) toast({ title: t("Вкладка закрыта") });
       });
     },
     [closeTab, confirmUnsaved, toast],
@@ -81,7 +83,7 @@ export function TabStrip() {
     <div
       role="tablist"
       aria-label={t("Открытые документы")}
-      className="flex items-center gap-1 px-2 py-1 border-b border-slate-200/70 bg-slate-100/70 overflow-x-auto shrink-0 tabstrip-scroll"
+      className="flex items-center gap-1 px-2 py-1 border-b border-slate-200/70 bg-slate-100/70 dark:bg-slate-50/60 overflow-x-auto shrink-0 tabstrip-scroll"
     >
       {tabs.map((tab) => {
         const active = tab.id === activeTabId;
@@ -102,12 +104,20 @@ export function TabStrip() {
             title={tab.name || t("Новый документ")}
             className={[
               "group flex items-center gap-1.5 h-7 px-2.5 rounded-t-lg rounded-b-md text-xs font-medium whitespace-nowrap max-w-[220px] transition-colors border-t border-x",
+              // v2.1.2 (пдф.txt п.1): в тёмной теме палитра slate инвертирована
+              // (slate-50 — тёмный, slate-800 — светлый), поэтому для активной
+              // вкладки берём высокие ступени: светлая поверхность slate-300
+              // и светлый текст slate-800 — контраст читается.
               active
-                ? "bg-white text-slate-800 border-slate-200/70 shadow-sm"
-                : "bg-transparent text-slate-500 border-transparent hover:bg-slate-200/60 hover:text-slate-700",
+                ? "bg-white text-slate-800 border-slate-200/70 shadow-sm dark:bg-slate-300 dark:text-slate-800 dark:border-slate-400/40"
+                : "bg-transparent text-slate-500 border-transparent hover:bg-slate-200/60 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-200/40 dark:hover:text-slate-600",
             ].join(" ")}
           >
-            <FileText className={["h-3.5 w-3.5 shrink-0", active ? "text-violet-500" : "text-slate-400"].join(" ")} />
+            <FileText className={[
+              "h-3.5 w-3.5 shrink-0",
+              // v2.1.2 (пдф.txt п.1): контраст иконки в тёмной теме
+              active ? "text-violet-500 dark:text-violet-300" : "text-slate-400 dark:text-slate-500",
+            ].join(" ")} />
             <span className="truncate max-w-[160px]">
               {tab.name || t("Новый документ")}
             </span>
@@ -133,8 +143,8 @@ export function TabStrip() {
               className={[
                 "inline-flex items-center justify-center h-4 w-4 rounded shrink-0 transition-colors",
                 active
-                  ? "hover:bg-slate-200 text-slate-500"
-                  : "hover:bg-slate-300/70 text-slate-400 opacity-0 group-hover:opacity-100",
+                  ? "hover:bg-slate-200 text-slate-500 dark:text-slate-500 dark:hover:bg-slate-400/30"
+                  : "hover:bg-slate-300/70 text-slate-400 opacity-0 group-hover:opacity-100 dark:hover:bg-slate-200/30",
                 "focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-500",
               ].join(" ")}
             >
