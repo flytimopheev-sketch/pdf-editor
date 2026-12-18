@@ -10,7 +10,7 @@
 
 Профессиональная работа с PDF: слои правок, аннотации, OCR и экспорт — полностью офлайн.
 
-[![Version](https://img.shields.io/badge/версия-2.1.3-10b981?style=flat-square)](https://github.com/flytimopheev-sketch/pdf-editor/releases)
+[![Version](https://img.shields.io/badge/версия-2.1.4-10b981?style=flat-square)](https://github.com/flytimopheev-sketch/pdf-editor/releases)
 [![License: MIT](https://img.shields.io/badge/лицензия-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/платформа-РЕД%20ОС%208%20·%20x86__64-f59e0b?style=flat-square)](#установка)
 [![Built with](https://img.shields.io/badge/Electron%2045%20·%20Next.js-16-8b5cf6?style=flat-square)](#технологии)
@@ -261,7 +261,7 @@
 ### Способ 1 — RPM (РЕД ОС 8, рекомендуется)
 
 ```bash
-sudo dnf install ./pdf-editor-2.1.3-1.el8.x86_64.rpm
+sudo dnf install ./pdf-editor-2.1.4-1.el8.x86_64.rpm
 ```
 
 Пакет ставит приложение в `/opt/pdf-editor`, иконки всех размеров в `/usr/share/icons/hicolor/`
@@ -270,8 +270,8 @@ sudo dnf install ./pdf-editor-2.1.3-1.el8.x86_64.rpm
 ### Способ 2 — TAR.GZ
 
 ```bash
-tar xzf pdf-editor-2.1.3-x86_64.tar.gz
-cd pdf-editor-2.1.3-x86_64
+tar xzf pdf-editor-2.1.4-x86_64.tar.gz
+cd pdf-editor-2.1.4-x86_64
 sudo ./install.sh
 ```
 
