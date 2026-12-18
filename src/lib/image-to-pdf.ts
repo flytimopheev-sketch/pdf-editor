@@ -15,6 +15,7 @@
 
 import { PDFDocument } from "pdf-lib";
 import { usePdfEditorStore } from "@/lib/pdf-store";
+import { sanitizePdfMetadata } from "./pdf-utils";
 
 const MAX_DIM = 4096; // защита от огромных фото — не больше 4096px по стороне
 const JPEG_QUALITY = 0.92;
@@ -91,6 +92,8 @@ export async function convertImagesToPdfBytes(
       height: height * scale,
     });
   }
+  // v2.1.4 (FIX 4): чистим подписи pdf-lib
+  sanitizePdfMetadata(doc);
   const saved = await doc.save();
   const base = (files[0]?.name || "изображение").replace(/\.[^.]+$/, "");
   return {
@@ -132,6 +135,8 @@ export async function convertAndOpenImages(files: File[]): Promise<ImageToPdfRes
       });
     }
 
+    // v2.1.4 (FIX 4): чистим подписи pdf-lib
+    sanitizePdfMetadata(doc);
     const saved = await doc.save();
     const out = new Uint8Array(saved);
 

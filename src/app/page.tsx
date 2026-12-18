@@ -33,6 +33,8 @@ import {
 } from "lucide-react";
 import appPackage from "../../package.json";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
+import { sampleEraserBackgroundColor } from "@/lib/eraser-bg";
+import { sanitizePdfMetadata } from "@/lib/pdf-utils";
 
 const FONT_MAP: Record<string, string> = {
   "Times New Roman": "TimesRoman",
@@ -66,69 +68,24 @@ function dataUrlToBytes(dataUrl: string): Uint8Array {
 
 /**
  * П.28 (сохранение): цвет фона страницы под штрихом ластика.
- * v2.1.3 (пдф.txt п.1): раньше цвета усреднялись — на странице с текстом
- * в сэмплы попадали тёмные пиксели букв, заплатка получалась серой:
- * «на экране стирает чисто, а после сохранения серые пятна».
- * Экранный ластик (canvas-viewer, v2.1.2) уже брал САМЫЙ ЧАСТЫЙ цвет
- * (моду) — теперь сохранение использует тот же алгоритм, поэтому
- * заплатки в файле совпадают с превью. Кэш убран: каждый штрих
- * сэмплируется один раз за сборку, а кэш между сохранениями давал
- * устаревшие цвета после изменения яркости/режима цвета.
+ * v2.1.4 (FIX 1): алгоритм общий с экраном (src/lib/eraser-bg.ts).
+ * v2.1.3 пробовал «моду цвета» — в плотном тексте кольцо сэмплов попадало
+ * в анти-алиасные пиксели букв, мода загрязнялась и заплатка серела:
+ * «на экране стирает чисто, а после сохранения серые пятна». Общий сэмплер
+ * добавил фильтр сэмплов по яркости (95-й перцентиль), поэтому экран
+ * и сохранение теперь дают один и тот же чистый цвет бумаги.
  */
 function sampleEraserBgForSave(
   compCanvas: HTMLCanvasElement,
-  pageNum: number,
-  strokeId: string,
   points: Array<{ x: number; y: number }>,
   radiusPx: number,
   renderScale: number,
 ): string {
-  void pageNum;
-  void strokeId;
-  const fallback = "white";
   const ctx = compCanvas.getContext("2d");
-  if (!ctx || points.length === 0) return fallback;
-  try {
-    // Мода сэмпла: квантование до шага 16 склеивает близкие оттенки,
-    // поэтому шум скана не дробит статистику, а тёмные буквы (редкий
-    // цвет) не тянут результат к серому.
-    const freq = new Map<number, { n: number; r: number; g: number; b: number }>();
-    const step = Math.max(1, Math.floor(points.length / 10));
-    const off = Math.max(2, radiusPx * 1.35);
-    const Q = 16;
-    let total = 0;
-    for (let i = 0; i < points.length; i += step) {
-      const cx = points[i].x * renderScale;
-      const cy = points[i].y * renderScale;
-      const offsets: Array<[number, number]> = [
-        [off, 0], [-off, 0], [0, off], [0, -off],
-        [off, off], [-off, -off], [off, -off], [-off, off],
-      ];
-      for (const [ox, oy] of offsets) {
-        const x = Math.round(cx + ox);
-        const y = Math.round(cy + oy);
-        if (x < 0 || y < 0 || x >= compCanvas.width || y >= compCanvas.height) continue;
-        const d = ctx.getImageData(x, y, 1, 1).data;
-        if (d[3] < 32) continue; // прозрачные пиксели не учитываем
-        const q = ((d[0] / Q) | 0) * 10000 + ((d[1] / Q) | 0) * 100 + ((d[2] / Q) | 0);
-        const cur = freq.get(q);
-        if (cur) {
-          cur.n++; cur.r += d[0]; cur.g += d[1]; cur.b += d[2];
-        } else {
-          freq.set(q, { n: 1, r: d[0], g: d[1], b: d[2] });
-        }
-        total++;
-      }
-    }
-    if (total === 0 || freq.size === 0) return fallback;
-    let best = null as null | { n: number; r: number; g: number; b: number };
-    for (const v of freq.values()) {
-      if (!best || v.n > best.n) best = v;
-    }
-    return `rgb(${Math.round(best!.r / best!.n)}, ${Math.round(best!.g / best!.n)}, ${Math.round(best!.b / best!.n)})`;
-  } catch {
-    return fallback;
-  }
+  if (!ctx || points.length === 0) return "rgb(255, 255, 255)";
+  // Точки штриха — в координатах документа; сэмплер работает в пикселях канваса
+  const pxPoints = points.map((p) => ({ x: p.x * renderScale, y: p.y * renderScale }));
+  return sampleEraserBackgroundColor(ctx, compCanvas.width, compCanvas.height, pxPoints, radiusPx);
 }
 
 /** Auto-crop white edges from a canvas */
@@ -340,22 +297,6 @@ function transformCoordsForSave(
   return { x: newX, y: newY, w: newW, h: newH };
 }
 
-const STICKY_FILL_MAP: Record<StickyNote["color"], string> = {
-  yellow: "#fef08a",
-  green: "#bbf7d0",
-  pink: "#fecdd3",
-  blue: "#bfdbfe",
-  orange: "#fed7aa",
-};
-
-const STICKY_HEAD_MAP: Record<StickyNote["color"], string> = {
-  yellow: "#facc15",
-  green: "#4ade80",
-  pink: "#fb7185",
-  blue: "#60a5fa",
-  orange: "#fb923c",
-};
-
 function wrapStickyText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const out: string[] = [];
   for (const rawLine of text.split("\n")) {
@@ -378,14 +319,18 @@ function wrapStickyText(ctx: CanvasRenderingContext2D, text: string, maxWidth: n
   return out;
 }
 
-/** Draw a sticky note onto a canvas (same look as the editor overlay) */
+/** Draw a sticky note onto a canvas (same look as the editor overlay).
+ *  v2.1.4 (FIX 3): нейтральный лаконичный стиль вместо «мультяшных»
+ *  пастельных цветов — белая карточка, тонкая рамка zinc-200, светлая
+ *  шапка zinc-50 с линией zinc-100, текст zinc-700. Поле note.color
+ *  больше не влияет на вид (в данных остаётся ради совместимости undo). */
 function drawStickyOnCanvas(ctx: CanvasRenderingContext2D, note: StickyNote, renderScale: number) {
   const x = note.x * renderScale;
   const y = note.y * renderScale;
   const w = note.width * renderScale;
   const h = Math.max(note.height, 80) * renderScale;
-  const headerH = 14 * renderScale;
-  const radius = 4 * renderScale;
+  const headerH = 17 * renderScale;
+  const radius = 5 * renderScale;
   const pad = 6 * renderScale;
 
   const path = new Path2D();
@@ -397,15 +342,25 @@ function drawStickyOnCanvas(ctx: CanvasRenderingContext2D, note: StickyNote, ren
   path.closePath();
 
   ctx.save();
-  ctx.fillStyle = STICKY_FILL_MAP[note.color] || STICKY_FILL_MAP.yellow;
+  ctx.fillStyle = "#ffffff";
   ctx.fill(path);
+  // Шапка не должна выступать за скруглённые углы — рисуем внутри clip'а
   ctx.clip(path);
-  ctx.fillStyle = STICKY_HEAD_MAP[note.color] || STICKY_HEAD_MAP.yellow;
+  ctx.fillStyle = "#fafafa"; // zinc-50
   ctx.fillRect(x, y, w, headerH);
+  ctx.fillStyle = "#f4f4f5"; // zinc-100
+  ctx.fillRect(x, y + headerH, w, 1 * renderScale);
+  ctx.restore();
+
+  // Рамка поверх — после restore, чтобы не обрезалась clip'ом
+  ctx.save();
+  ctx.lineWidth = 1 * renderScale;
+  ctx.strokeStyle = "#e4e4e7"; // zinc-200
+  ctx.stroke(path);
   ctx.restore();
 
   ctx.save();
-  ctx.fillStyle = "#1f2937";
+  ctx.fillStyle = "#3f3f46"; // zinc-700
   ctx.font = `${11 * renderScale}px Arial, sans-serif`;
   ctx.textBaseline = "top";
   const lines = wrapStickyText(ctx, note.text || "", w - pad * 2);
@@ -496,7 +451,7 @@ async function compositePageCanvas(
     if (stroke.points.length === 0) continue;
     const halfBrush = (stroke.brushSize / 2) * renderScale;
     // Цвет фона берём с краёв штриха на compCanvas (пейдж уже нарисован)
-    ctx.fillStyle = sampleEraserBgForSave(compCanvas, pageNum, stroke.id, stroke.points, halfBrush, renderScale);
+    ctx.fillStyle = sampleEraserBgForSave(compCanvas, stroke.points, halfBrush, renderScale);
     for (let j = 0; j < stroke.points.length; j++) {
       const px = stroke.points[j].x * renderScale;
       const py = stroke.points[j].y * renderScale;
@@ -770,7 +725,9 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
         // автоматически за счёт viewport). Никакой обрезки пустых полей.
         const finalCanvas = compCanvas;
 
-        const jpgDataUrl = finalCanvas.toDataURL("image/jpeg", 0.92);
+        // v2.1.4 (FIX 1): 0.95 вместо 0.92 — меньше артефактов сжатия (звон)
+        // вокруг заплаток ластика на страницах с текстом.
+        const jpgDataUrl = finalCanvas.toDataURL("image/jpeg", 0.95);
         const jpgBytes = dataUrlToBytes(jpgDataUrl);
         const pageW = finalCanvas.width / renderScale;
         const pageH = finalCanvas.height / renderScale;
@@ -784,6 +741,8 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
       }
     }
 
+    // v2.1.4 (FIX 4): не оставляем подписи pdf-lib в метаданных файла
+    sanitizePdfMetadata(newDoc);
     const saved = await newDoc.save();
     return new Blob([saved as unknown as BlobPart], { type: "application/pdf" });
   } catch (err) {
@@ -893,6 +852,8 @@ async function autoCropCurrentPage() {
       }
     }
 
+    // v2.1.4 (FIX 4): чистим метаданные pdf-lib
+    sanitizePdfMetadata(newDoc);
     const saved = await newDoc.save();
     const newBytes = new Uint8Array(saved);
 
@@ -1030,6 +991,8 @@ async function cropToSelection() {
       }
     }
 
+    // v2.1.4 (FIX 4): чистим метаданные pdf-lib
+    sanitizePdfMetadata(newDoc);
     const saved = await newDoc.save();
     const newBytes = new Uint8Array(saved);
     const doc = await pdfjsLib.getDocument({ data: newBytes.slice() }).promise;
@@ -1332,6 +1295,8 @@ async function buildCompressedPdfBlob(dpi: number): Promise<Blob> {
       });
     }
 
+    // v2.1.4 (FIX 4): чистим метаданные pdf-lib
+    sanitizePdfMetadata(newDoc);
     const saved = await newDoc.save();
     return new Blob([saved as unknown as BlobPart], { type: "application/pdf" });
   } catch (err) {

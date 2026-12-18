@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { uint8ArrayToBase64, base64ToUint8Array } from "./pdf-utils";
+import { uint8ArrayToBase64, base64ToUint8Array, sanitizePdfMetadata } from "./pdf-utils";
 import { invalidatePageCache } from "./pdf-cache";
 import { toast } from "@/hooks/use-toast";
 import { t } from "./i18n";
@@ -1469,6 +1469,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         }
       }
 
+      // v2.1.4 (FIX 4): чистим подписи pdf-lib во всех путях сохранения
+      sanitizePdfMetadata(newDoc);
       const newBytes = new Uint8Array(await newDoc.save());
       const newTotal = newDoc.getPageCount();
 
@@ -1564,6 +1566,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         }
       }
 
+      // v2.1.4 (FIX 4): чистим подписи pdf-lib
+      sanitizePdfMetadata(newDoc);
       const savedBytes = await newDoc.save();
       set({ isProcessing: false });
 
@@ -1623,6 +1627,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         const [copied] = await newDoc.copyPages(srcDoc, [srcP - 1]);
         newDoc.addPage(copied);
       }
+      // v2.1.4 (FIX 4): чистим подписи pdf-lib
+      sanitizePdfMetadata(newDoc);
       const newBytes = new Uint8Array(await newDoc.save());
       const newTotal = newDoc.getPageCount();
       // Пересчёт индексов аннотаций: физическая страница pp → новый номер
@@ -1691,6 +1697,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         toastError(t('Не удалось добавить выбранные файлы'), t('Убедитесь, что это PDF-документы.'));
         return 0;
       }
+      // v2.1.4 (FIX 4): чистим подписи pdf-lib
+      sanitizePdfMetadata(mainDoc);
       const saved = await mainDoc.save();
       const newBytes = new Uint8Array(saved);
 

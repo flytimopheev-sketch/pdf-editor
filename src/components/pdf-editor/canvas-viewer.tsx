@@ -21,32 +21,23 @@ import {
 } from "@/lib/pdf-store";
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
 import { binarizePixels, applyColorModeToPageCanvas } from "@/lib/color-mode";
+import { sampleEraserBackgroundColor } from "@/lib/eraser-bg";
 import { pageCacheKey, getCachedBitmap, setCachedBitmap } from "@/lib/pdf-cache";
 import { wrapAnnotationLines, measureAnnotationBlock } from "@/lib/text-metrics";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move } from "lucide-react";
+import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move, GripVertical, X } from "lucide-react";
 import { t, useLang } from "@/lib/i18n";
+import { Button } from "@/components/ui/button";
 
 interface CanvasViewerProps {
   source: "primary" | "secondary";
 }
 
 // Толщина пера и размер ластика хранятся в глобальном store (настройки в тулбаре)
-const STICKY_COLORS: StickyNote["color"][] = ["yellow", "green", "pink", "blue", "orange"];
-const STICKY_COLOR_MAP: Record<StickyNote["color"], string> = {
-  yellow: "#fef08a",
-  green: "#bbf7d0",
-  pink: "#fecdd3",
-  blue: "#bfdbfe",
-  orange: "#fed7aa",
-};
-const STICKY_HEADER_MAP: Record<StickyNote["color"], string> = {
-  yellow: "#facc15",
-  green: "#4ade80",
-  pink: "#fb7185",
-  blue: "#60a5fa",
-  orange: "#fb923c",
-};
+// v2.1.4 (FIX 3): заметки — нейтральный лаконичный стиль; поле note.color
+// больше не влияет на вид (остаётся в данных ради совместимости undo).
+// Цвета карточки: белый/zinc-200 (светлая) и zinc-900/zinc-700 (тёмная тема).
+// Сохранение (drawStickyOnCanvas в page.tsx) рисует ту же нейтральную карточку.
 
 /**
  * Убирает управляющие символы из вставляемого текста — источник «мусора»
@@ -96,6 +87,9 @@ export function resetSmoothBrushCache(): void {
 // ── П.28: чистая маскировка — ластик красит цветом фона страницы ──────
 // Вместо белых «заплаток» (на тёмных/серых сканах они бросаются в глаза)
 // цвет берётся с краёв штриха — реальный фон страницы под ластиком.
+// v2.1.4 (FIX 1): алгоритм вынесен в src/lib/eraser-bg.ts и общий с
+// сохранением — заплатка в файле теперь гарантированно совпадает с превью
+// и не сереет на плотном тексте (фильтр сэмплов по яркости).
 const eraserBgCache = new Map<string, string>();
 
 function sampleBackgroundColor(
@@ -107,56 +101,16 @@ function sampleBackgroundColor(
 ): string {
   const cached = eraserBgCache.get(cacheKey);
   if (cached) return cached;
-  const fallback = "rgba(255, 255, 255, 1.0)";
+  const fallback = "rgb(255, 255, 255)";
   if (!pageCanvas || points.length === 0) return fallback;
   const ctx = pageCanvas.getContext("2d");
   if (!ctx) return fallback;
-  try {
-    // v2.1.2 (пдф.txt п.4): раньше цвета усреднялись — на странице с текстом
-    // в сэмплы попадали тёмные пиксели букв, и ластик «стирал серым».
-    // Теперь берём САМЫЙ ЧАСТЫЙ цвет (моду) сэмпла: на белой странице это
-    // белый, на сером скане — цвет бумаги. Квантование до шага 16 склеивает
-    // близкие оттенки, поэтому шум скана не дробит статистику.
-    const freq = new Map<number, { n: number; r: number; g: number; b: number }>();
-    const step = Math.max(1, Math.floor(points.length / 10));
-    const off = Math.max(2, radiusPx * 1.35);
-    const Q = 16;
-    let total = 0;
-    for (let i = 0; i < points.length; i += step) {
-      const cx = points[i].x * scale;
-      const cy = points[i].y * scale;
-      const offsets: Array<[number, number]> = [
-        [off, 0], [-off, 0], [0, off], [0, -off],
-        [off, off], [-off, -off], [off, -off], [-off, off],
-      ];
-      for (const [ox, oy] of offsets) {
-        const x = Math.round(cx + ox);
-        const y = Math.round(cy + oy);
-        if (x < 0 || y < 0 || x >= pageCanvas.width || y >= pageCanvas.height) continue;
-        const d = ctx.getImageData(x, y, 1, 1).data;
-        if (d[3] < 32) continue; // прозрачные пиксели не учитываем
-        const q = ((d[0] / Q) | 0) * 10000 + ((d[1] / Q) | 0) * 100 + ((d[2] / Q) | 0);
-        const cur = freq.get(q);
-        if (cur) {
-          cur.n++; cur.r += d[0]; cur.g += d[1]; cur.b += d[2];
-        } else {
-          freq.set(q, { n: 1, r: d[0], g: d[1], b: d[2] });
-        }
-        total++;
-      }
-    }
-    if (total === 0 || freq.size === 0) return fallback;
-    let best = null as null | { n: number; r: number; g: number; b: number };
-    for (const v of freq.values()) {
-      if (!best || v.n > best.n) best = v;
-    }
-    const color = `rgb(${Math.round(best!.r / best!.n)}, ${Math.round(best!.g / best!.n)}, ${Math.round(best!.b / best!.n)})`;
-    if (eraserBgCache.size > 500) eraserBgCache.clear();
-    eraserBgCache.set(cacheKey, color);
-    return color;
-  } catch {
-    return fallback;
-  }
+  // Точки приходят в координатах документа — переводим в пиксели канваса
+  const pxPoints = points.map((p) => ({ x: p.x * scale, y: p.y * scale }));
+  const color = sampleEraserBackgroundColor(ctx, pageCanvas.width, pageCanvas.height, pxPoints, radiusPx);
+  if (eraserBgCache.size > 500) eraserBgCache.clear();
+  eraserBgCache.set(cacheKey, color);
+  return color;
 }
 
 function drawSmoothStrokeLive(
@@ -303,6 +257,12 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   // the "layer" is pushed once on the first actual move, further moves are silent
   const fragInteractionRef = useRef<{ pushed: boolean; label: string } | null>(null);
   const stickyInteractionRef = useRef<{ pushed: boolean } | null>(null);
+  // v2.1.4 (FIX 3): текст заметки до открытия попапа — для кнопки «Отмена»
+  const stickyOriginalTextRef = useRef<string>("");
+  // v2.1.4 (FIX 3): ручное распознавание двойного нажатия на заметке —
+  // preventDefault на pointerdown подавляет compat-события мыши, и нативный
+  // dblclick в некоторых движках не срабатывает
+  const lastStickyTapRef = useRef<{ id: string | null; time: number }>({ id: null, time: 0 });
   // v2.1.3: отложенный слой истории для перетаскивания текста
   const textInteractionRef = useRef<{ pushed: boolean } | null>(null);
 
@@ -331,6 +291,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     moved: boolean;
     viaTool: boolean;
   } | null>(null);
+  // v2.1.4 (FIX 2): выбранная текстовая аннотация — стрелки клавиатуры
+  // двигают её (1 pt, Shift+стрелки — 10 pt), как у выделенного фрагмента
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [capturing, setCapturing] = useState(false);
 
   // Drop-zone (empty state, primary only): PDF или изображения можно перетащить
@@ -860,8 +823,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         ctx.fillText(line, annotation.x * scale, ty);
         ty += lineHeight;
       }
-      // v2.1.3: пунктирная рамка у перетаскиваемого текста
-      if (draggingText?.id === annotation.id) {
+      // v2.1.3: пунктирная рамка у перетаскиваемого текста;
+      // v2.1.4 (FIX 2): та же рамка у ВЫБРАННОГО текста (стрелки двигают его)
+      if (draggingText?.id === annotation.id || selectedTextId === annotation.id) {
+        const isDragged = draggingText?.id === annotation.id;
         let blockW = 0;
         try {
           for (const line of lines) {
@@ -870,7 +835,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           }
         } catch {}
         ctx.setLineDash([5, 4]);
-        ctx.strokeStyle = "#f59e0b";
+        ctx.strokeStyle = isDragged ? "#f59e0b" : "#3b82f6";
         ctx.lineWidth = 1.5;
         ctx.strokeRect(
           annotation.x * scale - 3,
@@ -1041,6 +1006,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     selectionRect,
     draggingFragment,
     draggingText, // v2.1.3: пунктирная рамка перетаскиваемого текста
+    selectedTextId, // v2.1.4 (FIX 2): пунктирная рамка выбранного текста
     selectedPlacedId,
     isErasing,
     currentEraserStroke,
@@ -1127,8 +1093,16 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   useEffect(() => {
     if (activeTool && activeTool !== 'paste') {
       setSelectedPlacedId(null);
+      // v2.1.4 (FIX 2): смена инструмента снимает выбор текста
+      setSelectedTextId(null);
     }
   }, [activeTool]);
+
+  // v2.1.4 (FIX 2): выбор текста живёт в пределах страницы — на смене
+  // страницы/источника сбрасываем, чтобы стрелки не двигали чужую аннотацию
+  useEffect(() => {
+    setSelectedTextId(null);
+  }, [currentPage, source]);
 
   // ---------- Mouse helpers ----------
   const getCanvasCoords = (e: React.MouseEvent) => {
@@ -1349,6 +1323,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       setTextInput("");
       setEditingAnnotation(null);
     }
+    // v2.1.4 (FIX 3): клик по канвасу закрывает и попап заметки
+    if (editingStickyId) setEditingStickyId(null);
 
     // PRIORITY 0: Check resize handles on selected fragment
     if (selectedPlacedId && !activeTool) {
@@ -1449,6 +1425,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     if (selectedPlacedId && !activeTool) {
       setSelectedPlacedId(null);
     }
+    // v2.1.4 (FIX 2): клик по пустому месту снимает выбор текста
+    if (selectedTextId) {
+      setSelectedTextId(null);
+    }
 
     // PRIORITY 4: Tool-specific handling
     if (activeTool === "crop") {
@@ -1526,6 +1506,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         height: 160,
       };
       store.addStickyNote(newNote);
+      stickyOriginalTextRef.current = ""; // v2.1.4 (FIX 3): «Отмена» вернёт пустой текст
       setEditingStickyId(newNote.id);
     }
   };
@@ -1549,7 +1530,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // Sticky note dragging
     if (stickyDragState) {
       if (stickyInteractionRef.current && !stickyInteractionRef.current.pushed) {
-        store.pushHistory("Перемещение заметки");
+        // v2.1.4 (FIX 3): ключ коализинга — как в pointer-драге карточки
+        store.pushHistory("Перемещение заметки", { key: `sticky-move-${stickyDragState.id}` });
         stickyInteractionRef.current.pushed = true;
       }
       const docX = coords.x / scale;
@@ -1571,7 +1553,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       const target = store.textAnnotations.find((a) => a.id === draggingText.id);
       if (target) {
         if (textInteractionRef.current && !textInteractionRef.current.pushed) {
-          store.pushHistory("Перемещение текста");
+          // v2.1.4 (FIX 2): ключ коализинга — драг и стрелки одной аннотации
+          // в пределах COALESCE_MS сливаются в один слой отмены
+          store.pushHistory("Перемещение текста", { key: `move-text-${draggingText.id}` });
           textInteractionRef.current.pushed = true;
         }
         store.updateTextAnnotation(draggingText.id, {
@@ -1680,6 +1664,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       const { id, moved } = draggingText;
       textInteractionRef.current = null;
       setDraggingText(null);
+      // v2.1.4 (FIX 2): после клика/драга текст остаётся выбранным —
+      // стрелки клавиатуры продолжают его двигать
+      setSelectedTextId(id);
       if (!moved) {
         const ann = usePdfEditorStore
           .getState()
@@ -1873,13 +1860,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     store.updateStickyNote(id, { text }, { key: `sticky-text-${id}` });
   };
 
-  const handleStickyColorChange = (id: string, color: StickyNote["color"]) => {
-    store.updateStickyNote(id, { color }, { key: `sticky-color-${id}` });
-  };
-
   const handleStickyDelete = (id: string) => {
     store.removeStickyNote(id);
-    if (editingStickyId === id) setEditingStickyId(null);
+    setEditingStickyId(null);
   };
 
   // ---------- Keyboard shortcuts ----------
@@ -1898,6 +1881,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         setTextPosition(null);
         setTextInput("");
         setEditingAnnotation(null);
+        setSelectedTextId(null); // v2.1.4 (FIX 2): Escape снимает выбор текста
         setSelectionRect(null);
         setDraggingFragment(null);
         setDraggingText(null);
@@ -2054,6 +2038,37 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         }
       }
 
+      // v2.1.4 (FIX 2): стрелки двигают выбранную текстовую аннотацию —
+      // 1 pt, Shift+стрелка — 10 pt. Не срабатывает, пока фокус в поле
+      // ввода (текст/заметка) или открыт попап редактора текста.
+      if (
+        selectedTextId &&
+        !isInput &&
+        !textPosition &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !viewMode &&
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+      ) {
+        const annotation = st.textAnnotations.find(
+          (a) => a.id === selectedTextId && a.source === source && a.pageIndex === currentPage
+        );
+        if (annotation) {
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx =
+            e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy =
+            e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          // Coalesced layer: удержание стрелки сливается в один слой отмены
+          st.updateTextAnnotation(selectedTextId, {
+            x: annotation.x + dx,
+            y: annotation.y + dy,
+          }, { key: `move-text-${selectedTextId}` });
+          return;
+        }
+      }
+
       if (isInput) return;
 
       // П.29: в режиме «Просмотр» доступны только зум-клавиши
@@ -2132,6 +2147,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     scale,
     draggingFragment,
     selectedPlacedId,
+    selectedTextId, // v2.1.4 (FIX 2): стрелки двигают выбранный текст
+    textPosition, // v2.1.4 (FIX 2): попап открыт — стрелки не двигают текст
     editingStickyId,
     currentPage,
     source,
@@ -2200,7 +2217,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       canvas.style.cursor = hitFrag
         ? "move"
         : hitSticky
-        ? "grab"
+        ? "move" // v2.1.4 (FIX 3): вся карточка — ручка перемещения
         : hitText
         ? "move"
         : getCursor();
@@ -2583,6 +2600,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                         if (editingAnnotation) {
                           store.removeTextAnnotation(editingAnnotation.id);
                         }
+                        // v2.1.4 (FIX 2): удаляем вместе с выбором
+                        setSelectedTextId(null);
                         setTextPosition(null);
                         setTextInput("");
                         setEditingAnnotation(null);
@@ -2597,129 +2616,212 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             </div>
           )}
 
-          {/* Sticky note HTML overlays */}
+          {/* Sticky note HTML overlays — v2.1.4 (FIX 3): нейтральная лаконичная
+              карточка вместо «мультяшных» пастельных цветов. Вся карточка —
+              ручка перетаскивания (pointer events + setPointerCapture, драг
+              не рвётся за пределами канвы), двойной клик открывает попап
+              редактирования, удаление — крестик в шапке (появляется по hover). */}
           {myStickyNotes.map((note) => {
-            const isEditing = editingStickyId === note.id;
             const isDragging = stickyDragState?.id === note.id;
             return (
               <div
                 key={note.id}
-                className={`absolute z-30 rounded-lg shadow-lg border border-black/10 overflow-hidden select-none ${
-                  isDragging ? "opacity-90" : ""
+                className={`absolute z-30 group overflow-hidden rounded-md border select-none bg-white border-zinc-200 dark:bg-zinc-900 dark:border-zinc-700/60 ${
+                  isDragging ? "opacity-90 shadow-md" : "shadow-sm"
                 }`}
                 style={{
                   left: note.x * scale,
                   top: note.y * scale,
                   width: note.width * scale,
                   minHeight: 32 * scale,
-                  cursor: isDragging ? "grabbing" : "grab",
+                  cursor: isDragging ? "grabbing" : "move",
+                  touchAction: "none", // pointer-драг: жест не уходит браузеру
                 }}
-                onMouseDown={(e) => {
-                  if (isEditing) return;
+                onPointerDown={(e) => {
+                  // preventDefault до фокуса — без выделения текста и без
+                  // «прыжка» курсора; драг начинается из любой точки карточки
+                  e.preventDefault();
                   e.stopPropagation();
+                  // Двойное нажатие (два pointerdown подряд) открывает попап
+                  // вместо перетаскивания; нативный dblclick может не сработать
+                  // из-за preventDefault на pointerdown — дублируем вручную
+                  const now = performance.now();
+                  if (
+                    lastStickyTapRef.current.id === note.id &&
+                    now - lastStickyTapRef.current.time < 350
+                  ) {
+                    lastStickyTapRef.current = { id: null, time: 0 };
+                    stickyOriginalTextRef.current = note.text;
+                    setEditingStickyId(note.id);
+                    return;
+                  }
+                  lastStickyTapRef.current = { id: note.id, time: now };
+                  if (stickyDragState) return;
                   const canvas = canvasRef.current;
                   if (!canvas) return;
                   const rect = canvas.getBoundingClientRect();
                   const scaleX = canvas.width / rect.width;
                   const scaleY = canvas.height / rect.height;
-                  const canvasX = (e.clientX - rect.left) * scaleX;
-                  const canvasY = (e.clientY - rect.top) * scaleY;
-                  const docX = canvasX / scale;
-                  const docY = canvasY / scale;
+                  const docX = ((e.clientX - rect.left) * scaleX) / scale;
+                  const docY = ((e.clientY - rect.top) * scaleY) / scale;
+                  stickyInteractionRef.current = { pushed: false };
                   setStickyDragState({
                     id: note.id,
                     offsetX: docX - note.x,
                     offsetY: docY - note.y,
                   });
+                  // setPointerCapture: события идут в карточку, пока не отпустим
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {}
+                }}
+                onPointerMove={(e) => {
+                  if (!stickyDragState || stickyDragState.id !== note.id) return;
+                  const canvas = canvasRef.current;
+                  if (!canvas) return;
+                  // Слой истории «Перемещение заметки» — один на драг;
+                  // ключ склеивает быстрые повторные драги той же заметки
+                  if (stickyInteractionRef.current && !stickyInteractionRef.current.pushed) {
+                    store.pushHistory("Перемещение заметки", { key: `sticky-move-${note.id}` });
+                    stickyInteractionRef.current.pushed = true;
+                  }
+                  const rect = canvas.getBoundingClientRect();
+                  const scaleX = canvas.width / rect.width;
+                  const scaleY = canvas.height / rect.height;
+                  const docX = ((e.clientX - rect.left) * scaleX) / scale;
+                  const docY = ((e.clientY - rect.top) * scaleY) / scale;
+                  store.updateStickyNote(note.id, {
+                    x: docX - stickyDragState.offsetX,
+                    y: docY - stickyDragState.offsetY,
+                  }, { silent: true });
+                }}
+                onPointerUp={(e) => {
+                  if (!stickyDragState || stickyDragState.id !== note.id) return;
+                  stickyInteractionRef.current = null;
+                  setStickyDragState(null);
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {}
+                }}
+                onPointerCancel={() => {
+                  stickyInteractionRef.current = null;
+                  setStickyDragState(null);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  stickyOriginalTextRef.current = note.text;
+                  setEditingStickyId(note.id);
                 }}
               >
-                {/* Color picker header */}
-                <div
-                  className="flex items-center justify-between px-1.5 py-0.5"
-                  style={{
-                    backgroundColor: STICKY_HEADER_MAP[note.color],
-                    cursor: isDragging ? "grabbing" : "grab",
-                  }}
-                >
-                  <div className="flex gap-0.5">
-                    {STICKY_COLORS.map((c) => (
-                      <button
-                        key={c}
-                        className="w-3.5 h-3.5 rounded-full border border-black/20 hover:scale-110 transition-transform"
-                        style={{ backgroundColor: STICKY_HEADER_MAP[c] }}
-                        onMouseDown={(e) => {
-                          e.stopPropagation();
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleStickyColorChange(note.id, c);
-                        }}
-                      />
-                    ))}
-                  </div>
+                {/* Тонкая шапка: grip + удаление по hover */}
+                <div className="flex items-center justify-between h-[22px] px-1.5 bg-zinc-50 border-b border-zinc-100 dark:bg-zinc-800/60 dark:border-zinc-700/60">
+                  <GripVertical className="h-3 w-3 text-zinc-400 dark:text-zinc-500" />
                   <button
-                    className="text-black/50 hover:text-red-600 text-xs font-bold leading-none px-1"
-                    onMouseDown={(e) => {
+                    type="button"
+                    className="rounded p-0.5 text-zinc-400 opacity-0 transition-opacity hover:text-red-500 group-hover:opacity-100 dark:text-zinc-500 dark:hover:text-red-400"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
                       e.stopPropagation();
+                      handleStickyDelete(note.id);
                     }}
+                    aria-label={t("Удалить заметку")}
+                    title={t("Удалить заметку")}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+                {/* Текст заметки — просмотр; редактирование по двойному клику */}
+                <div
+                  className="px-2 py-1.5 text-xs leading-snug whitespace-pre-wrap break-words text-zinc-700 dark:text-zinc-300"
+                  style={{ minHeight: 60 * scale }}
+                >
+                  {note.text || (
+                    <span className="text-zinc-400 dark:text-zinc-500">{t("Заметка...")}</span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* v2.1.4 (FIX 3): попап редактирования заметки — лаконичный,
+              нейтральный: заголовок, textarea, «Удалить» слева, «Отмена»/«ОК» справа */}
+          {editingStickyId && (() => {
+            const note = myStickyNotes.find((n) => n.id === editingStickyId);
+            if (!note) return null;
+            return (
+              <div
+                className="absolute z-40 w-[240px] rounded-md border border-zinc-200 bg-background p-2 shadow-md dark:border-zinc-700/60"
+                style={{
+                  left: Math.max(0, note.x * scale),
+                  top: (note.y + Math.max(note.height, 80)) * scale + 4,
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">
+                  {t("Заметка")}
+                </p>
+                <textarea
+                  value={note.text}
+                  onChange={(e) => handleStickyTextChange(note.id, e.target.value)}
+                  onPaste={(e) => {
+                    const el = e.currentTarget;
+                    const raw = e.clipboardData.getData("text/plain");
+                    const clean = sanitizePastedText(raw);
+                    if (clean !== raw) {
+                      e.preventDefault();
+                      const start = el.selectionStart ?? el.value.length;
+                      const end = el.selectionEnd ?? el.value.length;
+                      el.setRangeText(clean, start, end, "end");
+                      handleStickyTextChange(note.id, el.value);
+                    }
+                  }}
+                  autoFocus
+                  placeholder={t("Заметка...")}
+                  className="h-24 w-full resize-none rounded-sm border bg-transparent p-1.5 text-xs outline-none"
+                />
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleStickyDelete(note.id);
                     }}
                   >
-                    ✕
-                  </button>
-                </div>
-
-                {/* Text area */}
-                <div
-                  style={{
-                    backgroundColor: STICKY_COLOR_MAP[note.color],
-                    padding: "4px 6px",
-                    minHeight: 60 * scale,
-                  }}
-                  onClick={() => {
-                    if (!isEditing) setEditingStickyId(note.id);
-                  }}
-                >
-                  <textarea
-                    value={note.text}
-                    onChange={(e) =>
-                      handleStickyTextChange(note.id, e.target.value)
-                    }
-                    onPaste={(e) => {
-                      const el = e.currentTarget;
-                      const raw = e.clipboardData.getData("text/plain");
-                      const clean = sanitizePastedText(raw);
-                      if (clean !== raw) {
-                        e.preventDefault();
-                        const start = el.selectionStart ?? el.value.length;
-                        const end = el.selectionEnd ?? el.value.length;
-                        el.setRangeText(clean, start, end, "end");
-                        handleStickyTextChange(note.id, el.value);
-                      }
-                    }}
-                    onFocus={() => setEditingStickyId(note.id)}
-                    onBlur={() => {
-                      // Delay to allow click events on color/delete buttons
-                      setTimeout(() => {
-                        if (editingStickyId === note.id) {
-                          setEditingStickyId(null);
-                        }
-                      }, 150);
-                    }}
-                    placeholder={t("Заметка...")}
-                    className="w-full h-full bg-transparent border-none outline-none resize-none text-xs text-gray-800 placeholder-gray-400"
-                    style={{
-                      minHeight: 50 * scale,
-                      fontFamily: "inherit",
-                    }}
-                    onMouseDown={(e) => e.stopPropagation()}
-                  />
+                    {t("Удалить")}
+                  </Button>
+                  <div className="ml-auto flex gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        // «Отмена» возвращает текст, который был при открытии попапа
+                        store.updateStickyNote(
+                          note.id,
+                          { text: stickyOriginalTextRef.current },
+                          { key: `sticky-cancel-${note.id}` },
+                        );
+                        setEditingStickyId(null);
+                      }}
+                    >
+                      {t("Отмена")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingStickyId(null);
+                      }}
+                    >
+                      ОК
+                    </Button>
+                  </div>
                 </div>
               </div>
             );
-          })}
+          })()}
         </div>
       )}
     </div>

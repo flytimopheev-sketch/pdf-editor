@@ -1,6 +1,13 @@
 import { PDFDocument, rgb, StandardFonts, degrees, PDFPage } from "pdf-lib";
 import type { TextAnnotation, FragmentData } from "./pdf-store";
 
+/** v2.1.4 (FIX 4): убрать подписи pdf-lib из метаданных — пользователь не
+ *  должен видеть «pdf-lib (https://github.com/Hopding/pdf-lib)» в свойствах
+ *  сохранённого файла (к тому же это утечка URL — против политики проекта). */
+export function sanitizePdfMetadata(doc: PDFDocument): void {
+  try { doc.setCreator(""); doc.setProducer(""); } catch { /* не критично */ }
+}
+
 /** Chunked base64 encoding — works for files of any size (unlike spread operator) */
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000; // 32KB chunks
@@ -150,6 +157,8 @@ export async function exportPdf(
     }
   }
 
+  // v2.1.4 (FIX 4): чистим подписи pdf-lib перед сохранением
+  sanitizePdfMetadata(pdfDoc);
   return pdfDoc.save();
 }
 

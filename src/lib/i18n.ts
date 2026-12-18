@@ -86,6 +86,9 @@ const EN: Record<string, string> = {
   "Подчёркивание": "Underline",
   "Зачёркивание": "Strikethrough",
   "Заметка (N)": "Sticky note (N)",
+  // v2.1.4 (FIX 3): попап и крестик карточки заметки
+  "Заметка": "Note",
+  "Удалить заметку": "Delete note",
   "Вставить (V)": "Paste (V)",
   "Копировать (Ctrl+C)": "Copy (Ctrl+C)",
   "Настройки пера и ластика": "Pen and eraser settings",
