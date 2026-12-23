@@ -545,6 +545,19 @@ const EN: Record<string, string> = {
   "🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)":
     "Eraser — erases pen strokes and masks PDF content (Ctrl+Z to undo)",
   "Слои и отмена": "Layers and undo",
+
+  // ── v2.1.5 (пдф.txt) ──
+  "Ластик слоя": "Layer eraser",
+  "Стёрто в слое фрагмента": "Erased in the fragment layer",
+  "🧽 Ластик слоя — ведите внутри выбранного фрагмента, чтобы стереть в нём; вне фрагмента — стирается документ (Ctrl+Z — отменить)":
+    "Layer eraser — drag inside the selected fragment to erase within it; outside it erases the document (Ctrl+Z to undo)",
+  "Фрагмент стёрт с документа": "Fragment erased from the document",
+  "Убрать белый фон": "Remove white background",
+  "Белая бумага станет прозрачной": "White paper becomes transparent",
+  "Импорт (JSON или PNG/JPEG)": "Import (JSON or PNG/JPEG)",
+  "Шаблон подписи добавлен из изображения": "Signature template added from an image",
+  "Не удалось импортировать изображение": "Could not import the image",
+  "Файл не является изображением": "The file is not an image",
 };
 
 let currentLang: Lang = "ru";

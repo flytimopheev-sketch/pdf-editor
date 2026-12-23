@@ -126,6 +126,101 @@ export function getRegisteredBlob(url: string): Blob | undefined {
   return blobRegistry.get(url);
 }
 
+// ── v2.1.5 (пдф.txt п.3): подписи без белого фона ─────────────────────
+// Фрагмент, захваченный из документа, — непрозрачный PNG с «бумагой» в фоне.
+// Для шаблонов подписей белый фон убирается: почти-белые пиксели становятся
+// прозрачными с мягким краем (антиалиас букв сохраняет плавный переход).
+
+function loadImageFromBlobOrUrl(blobOrUrl: Blob | string): Promise<HTMLImageElement> {
+  const url = typeof blobOrUrl === "string" ? blobOrUrl : URL.createObjectURL(blobOrUrl);
+  const ownUrl = typeof blobOrUrl !== "string";
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      if (ownUrl) URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      if (ownUrl) URL.revokeObjectURL(url);
+      reject(new Error("Не удалось загрузить изображение"));
+    };
+    img.src = url;
+  });
+}
+
+/**
+ * Есть ли в изображении прозрачные/полупрозрачные пиксели (alpha < 250).
+ * Для импорта: PNG с готовой прозрачностью не нужно обрабатывать —
+ * белая заливка отсутствует, убирать нечего (иначе пострадают антиалиасные края).
+ */
+export async function imageHasTransparency(blobOrUrl: Blob | string): Promise<boolean> {
+  try {
+    const img = await loadImageFromBlobOrUrl(blobOrUrl);
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    if (w === 0 || h === 0) return false;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    // Шаг 4 байта: проверяем каждый 4-й пиксель — достаточно для детекта
+    for (let i = 3; i < data.length; i += 16) {
+      if (data[i] < 250) return true;
+    }
+    // Плотный проход по последним пикселям (край изображения часто прозрачен)
+    for (let i = data.length - 4 + 3; i >= 3; i -= 16) {
+      if (data[i] < 250) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Убрать белый фон изображения (для подписей): почти-белые пиксели →
+ * прозрачные с мягким краем.
+ *
+ * Порог: m = min(r,g,b); m ≥ 244 → полностью прозрачно; m ≤ 200 → непрозрачно;
+ * между — линейный переход по 44 единицам яркости. r/g/b сохраняются,
+ * поэтому цветные элементы (печать, синяя паста) не искажаются.
+ * Результат — PNG с альфа-каналом.
+ */
+export async function removeWhiteBackground(blobOrUrl: Blob | string): Promise<Blob> {
+  const img = await loadImageFromBlobOrUrl(blobOrUrl);
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (w === 0 || h === 0) throw new Error("Пустое изображение");
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("2d context unavailable");
+  ctx.drawImage(img, 0, 0);
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const data = imageData.data;
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue; // уже прозрачный
+    const m = Math.min(data[i], data[i + 1], data[i + 2]);
+    if (m >= 244) {
+      data[i + 3] = 0;
+    } else if (m > 200) {
+      data[i + 3] = Math.round(((244 - m) * 255) / 44);
+    }
+    // m ≤ 200 — оставляем непрозрачным
+  }
+  ctx.putImageData(imageData, 0, 0);
+
+  return await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png"),
+  );
+}
+
 /** Blob → dataURL (для экспорта шаблонов подписей в JSON) */
 export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {

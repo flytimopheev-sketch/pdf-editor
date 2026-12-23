@@ -21,7 +21,9 @@ import {
 } from "@/lib/pdf-store";
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
 import { binarizePixels, applyColorModeToPageCanvas } from "@/lib/color-mode";
-import { sampleEraserBackgroundColor } from "@/lib/eraser-bg";
+import { sampleEraserBackgroundColor, rectPerimeterPoints } from "@/lib/eraser-bg";
+import { renderPageToCanvas, getPageRenderDims } from "@/lib/page-render";
+import { applyFragmentEraserToImage } from "@/lib/fragment-erase";
 import { pageCacheKey, getCachedBitmap, setCachedBitmap } from "@/lib/pdf-cache";
 import { wrapAnnotationLines, measureAnnotationBlock } from "@/lib/text-metrics";
 import { useToast } from "@/hooks/use-toast";
@@ -111,6 +113,25 @@ function sampleBackgroundColor(
   if (eraserBgCache.size > 500) eraserBgCache.clear();
   eraserBgCache.set(cacheKey, color);
   return color;
+}
+
+// v2.1.5 (пдф.txt п.5): кэш «стёртых» канвасов слоёв фрагментов (ластик слоя).
+// Ключ — id фрагмента + версия штрихов + размер битмапа; канвас с прозрачными
+// дырками строится в applyFragmentEraserToImage. Ограничен по числу записей.
+const erasedFragmentCanvasCache = new Map<string, HTMLCanvasElement>();
+
+function getErasedFragmentCanvas(
+  fp: { id: string; fragment: { width: number; height: number } },
+  img: HTMLImageElement | HTMLCanvasElement,
+  strokes: EraserStroke[],
+): HTMLCanvasElement {
+  const key = `${fp.id}|${strokes.length}|${strokes[strokes.length - 1]?.id ?? ""}|${Math.round(fp.fragment.width)}x${Math.round(fp.fragment.height)}`;
+  const hit = erasedFragmentCanvasCache.get(key);
+  if (hit) return hit;
+  const canvas = applyFragmentEraserToImage(img, strokes, fp.fragment.width, fp.fragment.height);
+  if (erasedFragmentCanvasCache.size > 8) erasedFragmentCanvasCache.clear();
+  erasedFragmentCanvasCache.set(key, canvas);
+  return canvas;
 }
 
 function drawSmoothStrokeLive(
@@ -207,6 +228,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     stickyNotes: usePdfEditorStore((s) => s.stickyNotes),
     drawingStrokes: usePdfEditorStore((s) => s.drawingStrokes),
     eraserStrokes: usePdfEditorStore((s) => s.eraserStrokes),
+    // v2.1.5 (пдф.txt п.5): ластик слоя — штрихи по id фрагмента
+    fragmentEraser: usePdfEditorStore((s) => s.fragmentEraser),
     markAnnotations: usePdfEditorStore((s) => s.markAnnotations),
     textAnnotations: usePdfEditorStore((s) => s.textAnnotations),
     flatSearchItems: usePdfEditorStore((s) => s.flatSearchItems),
@@ -227,6 +250,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     removePlacedFragment: usePdfEditorStore((s) => s.removePlacedFragment),
     bringFragmentToFront: usePdfEditorStore((s) => s.bringFragmentToFront),
     addEraserStroke: usePdfEditorStore((s) => s.addEraserStroke),
+    // v2.1.5 (пдф.txt п.5): ластик слоя
+    addFragmentEraserStroke: usePdfEditorStore((s) => s.addFragmentEraserStroke),
     addDrawingStroke: usePdfEditorStore((s) => s.addDrawingStroke),
     removeDrawingStroke: usePdfEditorStore((s) => s.removeDrawingStroke),
     addStickyNote: usePdfEditorStore((s) => s.addStickyNote),
@@ -342,6 +367,16 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const [currentEraserStroke, setCurrentEraserStroke] = useState<
     Array<{ x: number; y: number }>
   >([]);
+
+  // v2.1.5 (пдф.txt п.5): ластик слоя — стирание внутри ВЫБРАННОГО фрагмента.
+  // Точки в БИТМАПНЫХ координатах фрагмента; brushSize конвертируется в
+  // битмап при завершении жеста (дырки масштабируются вместе с фрагментом).
+  const [isFragErasing, setIsFragErasing] = useState(false);
+  const [currentFragEraser, setCurrentFragEraser] = useState<{
+    fragId: string;
+    points: Array<{ x: number; y: number }>;
+  } | null>(null);
+  const fragEraseToastShownRef = useRef(false);
 
   // Индикатор области кисти (ластик / перо / осветление / затемнение / сглаживание):
   // текущая позиция мыши в пикселях канваса — рисуем круг-курсор на оверлее
@@ -516,11 +551,14 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       // Учитываем /Rotate метаданные страницы: итог = метаданные + пользовательский
       const baseRotation = ((page.rotate || 0) % 360 + 360) % 360;
       const totalRotation = ((baseRotation + rotation) % 360 + 360) % 360;
-      const viewport = page.getViewport({ scale: scale, rotation: totalRotation });
+      // v2.1.5 (пдф.txt п.1): произвольный угол (тонкий поворот ±1°) больше не
+      // роняет pdf.js («Invalid rotation») — рендер идёт через page-render.ts:
+      // база кратна 90° + канвас-доворот на остаток.
       const canvas = canvasRef.current;
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      setCanvasSize({ width: viewport.width, height: viewport.height });
+      const dims = getPageRenderDims(page, scale, totalRotation);
+      canvas.width = dims.width;
+      canvas.height = dims.height;
+      setCanvasSize({ width: dims.width, height: dims.height });
 
       // Store original page dimensions (scale=1, rotation=0)
       const origViewport = page.getViewport({ scale: 1, rotation: 0 });
@@ -528,17 +566,17 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       // Check cache (docVersion guards against stale bitmaps after document changes)
       const key = pageCacheKey(source, docVersion, currentPage, zoom, totalRotation);
       const cached = getCachedBitmap(key);
-      if (cached && cached.width === Math.round(viewport.width) && cached.height === Math.round(viewport.height)) {
+      if (cached && cached.width === Math.round(dims.width) && cached.height === Math.round(dims.height)) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(cached, 0, 0);
       } else {
-        // Render PDF page
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        // Render PDF page (кэш промахнулся — рендерим с доворотом)
+        await renderPageToCanvas(page, scale, totalRotation, canvas);
         // Cache as ImageBitmap
         try {
           const bitmap = await createImageBitmap(canvas);
@@ -555,8 +593,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       }
 
       if (overlayCanvasRef.current) {
-        overlayCanvasRef.current.width = viewport.width;
-        overlayCanvasRef.current.height = viewport.height;
+        overlayCanvasRef.current.width = dims.width;
+        overlayCanvasRef.current.height = dims.height;
         drawOverlays();
       }
     } catch (err) {
@@ -675,6 +713,28 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
     // --- Eraser strokes (saved) — маскировка цветом фона страницы (п.28) ---
     for (const stroke of myEraserStrokes) {
+      // v2.1.5 (пдф.txt п.2): прямоугольная заплатка «Удалить выделенный фрагмент» —
+      // выделенная область заливается цветом бумаги (сэмплы по периметру прямоугольника)
+      if (stroke.rect) {
+        ctx.save();
+        const radiusPx = Math.max(8 * scale, 12);
+        const bgColor = sampleBackgroundColor(
+          canvasRef.current,
+          `err|${stroke.id}|${source}|${currentPage}|${Math.round(scale * 100)}`,
+          rectPerimeterPoints(stroke.rect),
+          radiusPx,
+          scale,
+        );
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(
+          stroke.rect.x * scale,
+          stroke.rect.y * scale,
+          stroke.rect.width * scale,
+          stroke.rect.height * scale,
+        );
+        ctx.restore();
+        continue;
+      }
       if (stroke.points.length < 1) continue;
       ctx.save();
       const radius = (stroke.brushSize / 2) * scale;
@@ -855,6 +915,30 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       const img = imageCacheRef.current.get(fp.fragment.imageData);
       if (!img || img.naturalWidth === 0) continue;
 
+      // v2.1.5 (пдф.txt п.5): ластик слоя — рисуем канвас с прозрачными
+      // «дырками» вместо сырого изображения; во время жеста — живой предпросмотр.
+      const savedFragStrokes = store.fragmentEraser[fp.id];
+      const isLiveFragErase =
+        isFragErasing && currentFragEraser?.fragId === fp.id && currentFragEraser.points.length > 0;
+      let drawSrc: HTMLImageElement | HTMLCanvasElement = img;
+      if (isLiveFragErase) {
+        const live: EraserStroke = {
+          id: "live",
+          source,
+          pageIndex: currentPage,
+          points: currentFragEraser!.points,
+          brushSize: store.eraserSize * (fp.fragment.width / fp.width),
+        };
+        drawSrc = applyFragmentEraserToImage(
+          img,
+          [...(savedFragStrokes ?? []), live],
+          fp.fragment.width,
+          fp.fragment.height,
+        );
+      } else if (savedFragStrokes && savedFragStrokes.length > 0) {
+        drawSrc = getErasedFragmentCanvas(fp, img, savedFragStrokes);
+      }
+
       ctx.save();
 
       // Transform fragment coords if rotation changed since placement
@@ -873,9 +957,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       if (deltaRot !== 0 && deltaRot % 90 === 0) {
         ctx.translate(drawX + drawW / 2, drawY + drawH / 2);
         ctx.rotate((deltaRot * Math.PI) / 180);
-        ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.drawImage(drawSrc, -drawW / 2, -drawH / 2, drawW, drawH);
       } else {
-        ctx.drawImage(img, drawX, drawY, drawW, drawH);
+        ctx.drawImage(drawSrc, drawX, drawY, drawW, drawH);
       }
 
       const isSelected = selectedPlacedId === fp.id;
@@ -997,6 +1081,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     store.textAnnotations,
     store.placedFragments,
     store.eraserStrokes,
+    store.fragmentEraser, // v2.1.5: перерисовка слоёв фрагментов при стирании в них
     store.markAnnotations,
     store.drawingStrokes,
     store.stickyNotes,
@@ -1010,6 +1095,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     selectedPlacedId,
     isErasing,
     currentEraserStroke,
+    isFragErasing, // v2.1.5: живой предпросмотр ластика слоя
+    currentFragEraser, // v2.1.5: живой предпросмотр ластика слоя
     isPenDrawing,
     currentPenStroke,
     store.penWidth,
@@ -1092,7 +1179,11 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   // Deselect placed fragment when switching tools
   useEffect(() => {
     if (activeTool && activeTool !== 'paste') {
-      setSelectedPlacedId(null);
+      // v2.1.5 (пдф.txt п.5): выбор фрагмента сохраняется при включении ластика —
+      // ластик внутри выделенного фрагмента стирает в его слое (destination-out)
+      if (activeTool !== 'eraser') {
+        setSelectedPlacedId(null);
+      }
       // v2.1.4 (FIX 2): смена инструмента снимает выбор текста
       setSelectedTextId(null);
     }
@@ -1186,6 +1277,35 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     return null;
   };
 
+  // v2.1.5 (пдф.txt п.5): точка (doc coords) → координаты битмапа фрагмента.
+  // Экранная система учитывает канвас-поворот фрагмента (deltaRot) и
+  // масштабирование drawW×drawH против битмапа fragment.width×fragment.height.
+  // Возвращает координату в битмапе ИЛИ null, если точка вне фрагмента.
+  const fragmentBitmapPoint = (
+    fp: PlacedFragment,
+    docX: number,
+    docY: number,
+  ): { x: number; y: number } | null => {
+    const t = transformFragmentRotation(fp.x, fp.y, fp.width, fp.height, fp.placedRotation ?? 0);
+    const normPlaced = ((fp.placedRotation ?? 0) % 360 + 360) % 360;
+    const deltaRot = ((rotation - normPlaced) % 360 + 360) % 360;
+    const ccx = t.x + t.w / 2;
+    const ccy = t.y + t.h / 2;
+    const ox = docX - ccx;
+    const oy = docY - ccy;
+    const d = (deltaRot * Math.PI) / 180;
+    // обратный поворот R(-deltaRot)
+    const rx = ox * Math.cos(d) + oy * Math.sin(d);
+    const ry = -ox * Math.sin(d) + oy * Math.cos(d);
+    const nx = rx / t.w + 0.5;
+    const ny = ry / t.h + 0.5;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
+    return {
+      x: Math.max(0, Math.min(nx * fp.fragment.width, fp.fragment.width)),
+      y: Math.max(0, Math.min(ny * fp.fragment.height, fp.fragment.height)),
+    };
+  };
+
   // ---------- High-resolution fragment capture ----------
   const captureHighResFragment = useCallback(
     async (
@@ -1199,20 +1319,13 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       try {
         const page = await doc.getPage(currentPage);
         const highScale = 3;
-        // Рендерим в той же системе координат, что и основной вид (с /Rotate)
+        // Рендерим в той же системе координат, что и основной вид (с /Rotate).
+        // v2.1.5 (пдф.txt п.1): произвольный угол через page-render.ts
         const baseRotation = ((page.rotate || 0) % 360 + 360) % 360;
         const totalRotation = ((baseRotation + rotation) % 360 + 360) % 360;
-        const viewport = page.getViewport({ scale: highScale, rotation: totalRotation });
-
-        const offscreen = document.createElement("canvas");
-        offscreen.width = Math.round(viewport.width);
-        offscreen.height = Math.round(viewport.height);
+        const offscreen = await renderPageToCanvas(page, highScale, totalRotation);
         const ctx = offscreen.getContext("2d");
         if (!ctx) return null;
-
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, offscreen.width, offscreen.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
 
         const hrX = Math.round(docX * highScale);
         const hrY = Math.round(docY * highScale);
@@ -1234,7 +1347,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         if (!tempCtx) return null;
         tempCtx.putImageData(imageData, 0, 0);
 
-        const origViewport = page.getViewport({ scale: 1, rotation: totalRotation });
+        // v2.1.5: размеры страницы в текущем повороте — без getViewport
+        // (он валиден только для кратных 90°)
+        const origDims = getPageRenderDims(page, 1, totalRotation);
 
         // П.14: Blob + objectURL вместо base64 dataURL
         const blob = await new Promise<Blob>((resolve, reject) =>
@@ -1262,8 +1377,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           sourceFileName:
             source === "primary" ? store.fileName : store.secondaryFileName,
           sourcePageIndex: currentPage,
-          sourcePageWidth: origViewport.width,
-          sourcePageHeight: origViewport.height,
+          sourcePageWidth: origDims.width,
+          sourcePageHeight: origDims.height,
         };
       } catch (err) {
         console.error("High-res capture failed:", err);
@@ -1470,6 +1585,20 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     } else if (activeTool === "paste" && store.clipboardFragment) {
       pasteAt(docX, docY);
     } else if (activeTool === "eraser") {
+      // v2.1.5 (пдф.txt п.5): ластик слоя — если выбран фрагмент и курсор внутри
+      // его границ, стираем В СЛОЕ фрагмента (битмап, destination-out);
+      // документ под фрагментом не трогается. Вне фрагмента — обычный ластик.
+      const selFrag = selectedPlacedId
+        ? store.placedFragments.find((f) => f.id === selectedPlacedId)
+        : null;
+      if (selFrag) {
+        const bp = fragmentBitmapPoint(selFrag, docX, docY);
+        if (bp) {
+          setIsFragErasing(true);
+          setCurrentFragEraser({ fragId: selFrag.id, points: [bp] });
+          return;
+        }
+      }
       setIsErasing(true);
       setCurrentEraserStroke([{ x: docX, y: docY }]);
     } else if (
@@ -1631,6 +1760,22 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       );
     }
 
+    // v2.1.5 (пдф.txt п.5): ластик слоя — точки в битмапе выбранного фрагмента
+    if (isFragErasing && currentFragEraser) {
+      const fp = store.placedFragments.find((f) => f.id === currentFragEraser.fragId);
+      if (fp) {
+        const docX = coords.x / scale;
+        const docY = coords.y / scale;
+        const bp = fragmentBitmapPoint(fp, docX, docY);
+        if (bp) {
+          setCurrentFragEraser((prev) =>
+            prev ? { ...prev, points: [...prev.points, bp] } : prev,
+          );
+        }
+      }
+      return;
+    }
+
     // Eraser drawing
     if (isErasing) {
       const docX = coords.x / scale;
@@ -1689,6 +1834,31 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       setDraggingFragment(null);
       return;
     }
+
+    // v2.1.5 (пдф.txt п.5): конец жеста ластика слоя — фиксируем штрих
+    // в битмапных координатах; brushSize конвертируется в пиксели битмапа
+    // (дырки дальше масштабируются вместе с фрагментом — размер сохраняется)
+    if (isFragErasing && currentFragEraser && currentFragEraser.points.length >= 1) {
+      const fp = store.placedFragments.find((f) => f.id === currentFragEraser.fragId);
+      if (fp) {
+        store.addFragmentEraserStroke(currentFragEraser.fragId, {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+          source,
+          pageIndex: currentPage,
+          points: [...currentFragEraser.points],
+          brushSize: store.eraserSize * (fp.fragment.width / fp.width),
+        });
+        if (!fragEraseToastShownRef.current) {
+          fragEraseToastShownRef.current = true;
+          toast({ title: t("Стёрто в слое фрагмента") });
+        }
+      }
+      setIsFragErasing(false);
+      setCurrentFragEraser(null);
+      return;
+    }
+    setIsFragErasing(false);
+    setCurrentFragEraser(null);
 
     // Finish eraser stroke (и одиночный клик — точечное стирание)
     if (isErasing && currentEraserStroke.length >= 1) {
@@ -1763,7 +1933,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
               const page = await doc?.getPage(currentPage);
               const baseRot = ((page?.rotate || 0) % 360 + 360) % 360;
-              const origViewport = page?.getViewport({ scale: 1, rotation: ((baseRot + rotation) % 360 + 360) % 360 });
+              // v2.1.5: размеры без getViewport (валиден только для кратных 90°)
+              const origDims = page
+                ? getPageRenderDims(page, 1, ((baseRot + rotation) % 360 + 360) % 360)
+                : { width: canvasSize.width / scale, height: canvasSize.height / scale };
               fragment = {
                 imageData,
                 x: docX,
@@ -1775,10 +1948,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                     ? store.fileName
                     : store.secondaryFileName,
                 sourcePageIndex: currentPage,
-                sourcePageWidth:
-                  origViewport?.width || canvasSize.width / scale,
-                sourcePageHeight:
-                  origViewport?.height || canvasSize.height / scale,
+                sourcePageWidth: origDims.width,
+                sourcePageHeight: origDims.height,
               };
             }
           }
@@ -1963,7 +2134,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
           editingStickyId &&
           target instanceof HTMLTextAreaElement;
 
-        if (selectedPlacedId && !isInput && !isStickyEditing && !viewMode) {
+        // v2.1.5: Delete удаляет фрагмент только в режиме выбора (без активного
+        // инструмента) — при ластике слоя фрагмент выбран намеренно, случайное
+        // удаление всего слоя по привычной клавише недопустимо
+        if (selectedPlacedId && !activeTool && !isInput && !isStickyEditing && !viewMode) {
           e.preventDefault();
           st.removePlacedFragment(selectedPlacedId);
           setSelectedPlacedId(null);
@@ -2125,6 +2299,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // Раньше меню брало id у захваченного фрагмента (его там нет) и
     // команда ничего не делала. Теперь: выделенный на странице фрагмент
     // удаляется, а «муравьи» простого выделения снимаются.
+    // v2.1.5 (пдф.txt п.2): при ВЫДЕЛЕНИИ ОБЛАСТИ (selectedFragment) команда
+    // заливает выделенный участок цветом фона страницы (прямоугольная
+    // заплатка ластика) — выделенное действительно исчезает из документа.
     const onDeleteSelected = () => {
       const st = usePdfEditorStore.getState();
       if (selectedPlacedId) {
@@ -2133,7 +2310,24 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         setDraggingFragment(null);
         return;
       }
-      if (st.selectedFragment) st.setSelectedFragment(null);
+      if (st.selectedFragment) {
+        st.addEraserStroke({
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+          source,
+          pageIndex: currentPage,
+          points: [],
+          brushSize: 0,
+          rect: {
+            x: st.selectedFragment.x,
+            y: st.selectedFragment.y,
+            width: st.selectedFragment.width,
+            height: st.selectedFragment.height,
+          },
+        });
+        st.setSelectedFragment(null);
+        toast({ title: t("Фрагмент стёрт с документа") });
+        return;
+      }
     };
     window.addEventListener("pdf-delete-selected", onDeleteSelected);
     return () => {
@@ -2152,6 +2346,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     editingStickyId,
     currentPage,
     source,
+    activeTool, // v2.1.5: Delete удаляет фрагмент только без активного инструмента
+    toast, // v2.1.5: тост «Фрагмент стёрт с документа»
   ]);
 
   // ---------- Cursor ----------
@@ -2239,8 +2435,11 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       case "paste":
         return t("📋 Вставка — кликните для вставки (или Ctrl+V)");
       case "eraser":
+        // v2.1.5 (пдф.txt п.5): подсказка ластика слоя при выбранном фрагменте
         return isErasing
           ? t("🧽 Ластик — ведите, чтобы стереть рисунок и текст")
+          : selectedPlacedId
+          ? t("🧽 Ластик слоя — ведите внутри выбранного фрагмента, чтобы стереть в нём; вне фрагмента — стирается документ (Ctrl+Z — отменить)")
           : t("🧽 Ластик — стирает нарисованное пером и замазывает содержимое PDF (Ctrl+Z — отменить)");
       case "pen":
         return t("✏️ Карандаш — рисуйте свободные линии");

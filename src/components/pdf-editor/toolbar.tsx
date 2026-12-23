@@ -610,6 +610,8 @@ function SignatureTemplatesPopover() {
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [templateName, setTemplateName] = useState('');
   const [drawnPreview, setDrawnPreview] = useState<FragmentData | null>(null);
+  // v2.1.5 (пдф.txt п.3): убирать белый фон при сохранении шаблона из документа
+  const [removeWhiteBg, setRemoveWhiteBg] = useState(true);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   // Открытие из палитры команд / меню
@@ -701,7 +703,7 @@ function SignatureTemplatesPopover() {
     setSaveDialogOpen(true);
   };
 
-  const confirmSaveTemplate = () => {
+  const confirmSaveTemplate = async () => {
     const name = templateName.trim();
     if (!name) return;
     const frag = clipboardFragment || selectedFragment || drawnPreview;
@@ -710,10 +712,34 @@ function SignatureTemplatesPopover() {
       setSaveDialogOpen(false);
       return;
     }
+    // v2.1.5 (пдф.txt п.3): у захваченного из документа фрагмента (НЕ нарисованного
+    // пером — тот уже прозрачный PNG) почти-белые пиксели «бумаги» становятся
+    // прозрачными — подпись ставится без белого прямоугольника вокруг.
+    let toSave = frag;
+    if (!drawnPreview && removeWhiteBg) {
+      try {
+        const { getRegisteredBlob, registerBlobUrl, removeWhiteBackground } = await import('@/lib/fragment-store');
+        let blob = getRegisteredBlob(frag.imageData);
+        if (!blob) {
+          try {
+            blob = await (await fetch(frag.imageData)).blob();
+          } catch {
+            blob = undefined;
+          }
+        }
+        if (blob) {
+          const cleaned = await removeWhiteBackground(blob);
+          toSave = { ...frag, imageData: registerBlobUrl(cleaned) };
+        }
+      } catch (err) {
+        // не смогли обработать — сохраняем как есть (с фоном)
+        console.warn('Не удалось убрать белый фон:', err);
+      }
+    }
     usePdfEditorStore.getState().saveSignatureTemplate({
       id: `sig-${Date.now()}`,
       name,
-      fragment: { ...frag },
+      fragment: { ...toSave },
       createdAt: Date.now(),
     });
     toast({ title: t('Подпись сохранена'), description: `«${name}» — ${t('добавлена в шаблоны подписей.')}` });
@@ -755,6 +781,13 @@ function SignatureTemplatesPopover() {
   const onImportChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    // v2.1.5 (пдф.txt п.3): прямой импорт PNG/JPEG как шаблона подписи —
+    // подпись из файла ставится без предварительного захвата из документа
+    if (file.type.startsWith('image/')) {
+      await importImageTemplate(file);
+      e.target.value = '';
+      return;
+    }
     try {
       const parsed = JSON.parse(await file.text());
       if (!Array.isArray(parsed)) {
@@ -790,6 +823,57 @@ function SignatureTemplatesPopover() {
     }
     // Reset input so same file can be re-imported
     e.target.value = '';
+  };
+
+  /** v2.1.5 (пдф.txt п.3): изображение → шаблон подписи.
+   *  PNG с готовой прозрачностью сохраняется как есть; JPEG и непрозрачный
+   *  PNG проходят удаление белого фона (почти-белые пиксели → прозрачные). */
+  const importImageTemplate = async (file: File) => {
+    try {
+      const { registerBlobUrl, removeWhiteBackground, imageHasTransparency } = await import('@/lib/fragment-store');
+      let blob: Blob = file;
+      const alreadyTransparent = await imageHasTransparency(file);
+      if (!alreadyTransparent) {
+        try {
+          blob = await removeWhiteBackground(file);
+        } catch (err) {
+          console.warn('Импорт подписи: белый фон не убран:', err);
+        }
+      }
+      const url = registerBlobUrl(blob);
+      const img = new Image();
+      img.src = url;
+      await new Promise<void>((res) => {
+        img.onload = () => res();
+        img.onerror = () => res();
+      });
+      const w = img.naturalWidth || 200;
+      const h = img.naturalHeight || 80;
+      const name = file.name.replace(/\.[^.]+$/, '') || t('Подпись');
+      usePdfEditorStore.getState().saveSignatureTemplate({
+        id: `sig-${Date.now()}`,
+        name,
+        createdAt: Date.now(),
+        fragment: {
+          imageData: url,
+          x: 0,
+          y: 0,
+          width: w,
+          height: h,
+          sourceFileName: file.name,
+          sourcePageIndex: 1,
+          sourcePageWidth: w,
+          sourcePageHeight: h,
+        },
+      });
+      toast({ title: t('Шаблон подписи добавлен из изображения'), description: `«${name}»` });
+    } catch (err) {
+      toast({
+        variant: 'destructive',
+        title: t('Не удалось импортировать изображение'),
+        description: String(err instanceof Error ? err.message : err),
+      });
+    }
   };
 
   return (
@@ -887,6 +971,7 @@ function SignatureTemplatesPopover() {
           <button
             type="button"
             onClick={handleImport}
+            title={t('Импорт (JSON или PNG/JPEG)')}
             className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-700 transition-colors"
           >
             <Upload className="w-3 h-3" />
@@ -895,7 +980,7 @@ function SignatureTemplatesPopover() {
           <input
             ref={importInputRef}
             type="file"
-            accept=".json"
+            accept=".json,image/png,image/jpeg,image/webp"
             className="hidden"
             onChange={onImportChange}
           />
@@ -927,6 +1012,26 @@ function SignatureTemplatesPopover() {
                 />
               </div>
             )}
+            {/* v2.1.5 (пдф.txt п.3): убрать белый фон у захваченного из документа
+                фрагмента (нарисованная пером подпись уже прозрачная — галочка не нужна) */}
+            {!drawnPreview && (
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/60 p-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={removeWhiteBg}
+                  onChange={(e) => setRemoveWhiteBg(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 accent-violet-600"
+                />
+                <span>
+                  <span className="block text-xs font-medium text-slate-700">
+                    {t('Убрать белый фон')}
+                  </span>
+                  <span className="block text-[10px] text-slate-400">
+                    {t('Белая бумага станет прозрачной')}
+                  </span>
+                </span>
+              </label>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="signature-template-name" className="text-xs text-slate-500">
                 {t('Название подписи')}
@@ -939,7 +1044,7 @@ function SignatureTemplatesPopover() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    confirmSaveTemplate();
+                    void confirmSaveTemplate();
                   }
                 }}
                 placeholder={t('Например: Подпись директора')}

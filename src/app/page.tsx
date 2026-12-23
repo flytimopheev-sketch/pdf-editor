@@ -33,7 +33,10 @@ import {
 } from "lucide-react";
 import appPackage from "../../package.json";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
-import { sampleEraserBackgroundColor } from "@/lib/eraser-bg";
+import { sampleEraserBackgroundColor, rectPerimeterPoints } from "@/lib/eraser-bg";
+import { renderPageToCanvas } from "@/lib/page-render";
+import { applyFragmentEraserToImage } from "@/lib/fragment-erase";
+import { pruneFragmentEraser } from "@/lib/pdf-store";
 import { sanitizePdfMetadata } from "@/lib/pdf-utils";
 
 const FONT_MAP: Record<string, string> = {
@@ -379,6 +382,9 @@ interface CompositePageOptions {
   adjustment?: PageAdjustment | null;
   fragments?: PlacedFragment[];
   eraserStrokes?: EraserStroke[];
+  /** v2.1.5 (пдф.txt п.5): ластик слоя — Record<fragmentId, EraserStroke[]>
+   *  (штрихи в битмапных координатах фрагментов, стёртое — прозрачно) */
+  fragmentEraser?: Record<string, EraserStroke[]>;
   drawingStrokes?: DrawingStroke[];
   textAnnotations?: TextAnnotation[];
   marks?: MarkAnnotation[];
@@ -398,7 +404,7 @@ async function compositePageCanvas(
   const {
     renderScale, rotation,
     adjustment = null,
-    fragments = [], eraserStrokes = [], drawingStrokes = [],
+    fragments = [], eraserStrokes = [], fragmentEraser, drawingStrokes = [],
     textAnnotations = [], marks = [], stickyNotes = [],
   } = opts;
 
@@ -406,16 +412,11 @@ async function compositePageCanvas(
   // Учитываем /Rotate метаданные страницы: итоговый поворот = метаданные + пользовательский
   const baseRotation = ((pdfjsPage.rotate || 0) % 360 + 360) % 360;
   const effRotation = ((baseRotation + rotation) % 360 + 360) % 360;
-  const viewport = pdfjsPage.getViewport({ scale: renderScale, rotation: effRotation });
+  // v2.1.5 (пдф.txt п.1): произвольный угол через page-render.ts — прямой
+  // getViewport({ rotation: effRotation }) у pdf.js 4.9 бросает
+  // «Invalid rotation» для не-кратных 90° (тонкий поворот ±1°)
+  const pageCanvas = await renderPageToCanvas(pdfjsPage, renderScale, effRotation);
   const origViewport = pdfjsPage.getViewport({ scale: 1, rotation: 0 });
-
-  const pageCanvas = document.createElement("canvas");
-  pageCanvas.width = Math.round(viewport.width);
-  pageCanvas.height = Math.round(viewport.height);
-  const pageCtx = pageCanvas.getContext("2d")!;
-  pageCtx.fillStyle = "#ffffff";
-  pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-  await pdfjsPage.render({ canvasContext: pageCtx, viewport }).promise;
 
   const compCanvas = document.createElement("canvas");
   compCanvas.width = pageCanvas.width;
@@ -448,6 +449,24 @@ async function compositePageCanvas(
   // 2. Eraser strokes — маскировка цветом фона страницы (п.28),
   // interpolated for smooth coverage
   for (const stroke of eraserStrokes) {
+    // v2.1.5 (пдф.txt п.2): прямоугольная заплатка «Удалить выделенный фрагмент» —
+    // выделенная область заливается цветом бумаги (сэмплы по периметру)
+    if (stroke.rect) {
+      const radiusPx = Math.max(8, 12) * renderScale;
+      ctx.fillStyle = sampleEraserBgForSave(
+        compCanvas,
+        rectPerimeterPoints(stroke.rect),
+        radiusPx,
+        renderScale,
+      );
+      ctx.fillRect(
+        stroke.rect.x * renderScale,
+        stroke.rect.y * renderScale,
+        stroke.rect.width * renderScale,
+        stroke.rect.height * renderScale,
+      );
+      continue;
+    }
     if (stroke.points.length === 0) continue;
     const halfBrush = (stroke.brushSize / 2) * renderScale;
     // Цвет фона берём с краёв штриха на compCanvas (пейдж уже нарисован)
@@ -578,6 +597,14 @@ async function compositePageCanvas(
       });
       if (img.naturalWidth === 0) continue;
 
+      // v2.1.5 (пдф.txt п.5): ластик слоя — штрихи в битмапе фрагмента;
+      // стёртые пиксели прозрачны (destination-out), документ виден сквозь них
+      const fragStrokes = fragmentEraser?.[fp.id];
+      let drawImg: HTMLImageElement | HTMLCanvasElement = img;
+      if (fragStrokes && fragStrokes.length > 0) {
+        drawImg = applyFragmentEraserToImage(img, fragStrokes, fp.fragment.width, fp.fragment.height);
+      }
+
       const placedRot = ((fp.placedRotation || 0) % 360 + 360) % 360;
       let drawX = fp.x;
       let drawY = fp.y;
@@ -604,7 +631,7 @@ async function compositePageCanvas(
         );
         ctx.rotate((deltaRot * Math.PI) / 180);
         ctx.drawImage(
-          img,
+          drawImg,
           -(drawW * renderScale) / 2,
           -(drawH * renderScale) / 2,
           drawW * renderScale,
@@ -613,7 +640,7 @@ async function compositePageCanvas(
         ctx.restore();
       } else {
         ctx.drawImage(
-          img,
+          drawImg,
           drawX * renderScale,
           drawY * renderScale,
           drawW * renderScale,
@@ -670,6 +697,9 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
   const markAnnotations = s.markAnnotations.filter((m) => m.source === targetSource);
   const stickyNotes = s.stickyNotes.filter((n) => n.source === targetSource);
   const adjustments = targetSource === "primary" ? s.pageAdjustments : {};
+  // v2.1.5 (пдф.txt п.5): ластик слоя — весь рекорд (ключи = id фрагментов,
+  // composite берёт штрихи по fp.id)
+  const fragmentEraser = s.fragmentEraser;
   const pdfJsDoc = targetSource === "primary" ? s.pdfJsDoc : s.secondaryPdfJsDoc;
 
   if (!pdfBytes || !pdfJsDoc) throw new Error("Документ не открыт");
@@ -714,6 +744,7 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
           adjustment: pageAdj || null,
           fragments: pageFragments,
           eraserStrokes: pageEraserStrokes,
+          fragmentEraser,
           drawingStrokes: pageDrawingStrokes,
           textAnnotations: pageAnnotations,
           marks: pageMarks,
@@ -812,6 +843,7 @@ async function autoCropCurrentPage() {
           adjustment: st.pageAdjustments[i] || null,
           fragments: st.placedFragments.filter((f) => f.source === "primary" && f.pageIndex === i),
           eraserStrokes: st.eraserStrokes.filter((e) => e.source === "primary" && e.pageIndex === i),
+          fragmentEraser: st.fragmentEraser,
           drawingStrokes: st.drawingStrokes.filter((d) => d.source === "primary" && d.pageIndex === i),
           textAnnotations: st.textAnnotations.filter((a) => a.source === "primary" && a.pageIndex === i),
           marks: st.markAnnotations.filter((m) => m.source === "primary" && m.pageIndex === i),
@@ -869,6 +901,9 @@ async function autoCropCurrentPage() {
     const keepPrimary = <T extends { source: string; pageIndex: number }>(arr: T[]) =>
       arr.filter((a) => a.source !== "primary" || a.pageIndex !== cropPage);
 
+    // v2.1.5: слои фрагментов вшитой страницы уходят вместе с фрагментами
+    const keptFragmentsAfterCrop = keepPrimary(cur.placedFragments);
+
     const newAdjustments = { ...cur.pageAdjustments };
     delete newAdjustments[cropPage];
     const newRotations = { ...cur.pageRotations };
@@ -883,7 +918,8 @@ async function autoCropCurrentPage() {
       currentPage: Math.min(cur.currentPage, totalPages),
       pageRotations: newRotations,
       textAnnotations: keepPrimary(cur.textAnnotations),
-      placedFragments: keepPrimary(cur.placedFragments),
+      placedFragments: keptFragmentsAfterCrop,
+      fragmentEraser: pruneFragmentEraser(cur.fragmentEraser, keptFragmentsAfterCrop),
       eraserStrokes: keepPrimary(cur.eraserStrokes),
       drawingStrokes: keepPrimary(cur.drawingStrokes),
       markAnnotations: keepPrimary(cur.markAnnotations),
@@ -939,6 +975,7 @@ async function cropToSelection() {
           adjustment: st.pageAdjustments[i] || null,
           fragments: st.placedFragments.filter((f) => f.source === "primary" && f.pageIndex === i),
           eraserStrokes: st.eraserStrokes.filter((e) => e.source === "primary" && e.pageIndex === i),
+          fragmentEraser: st.fragmentEraser,
           drawingStrokes: st.drawingStrokes.filter((d) => d.source === "primary" && d.pageIndex === i),
           textAnnotations: st.textAnnotations.filter((a) => a.source === "primary" && a.pageIndex === i),
           marks: st.markAnnotations.filter((m) => m.source === "primary" && m.pageIndex === i),
@@ -1004,6 +1041,9 @@ async function cropToSelection() {
     const keepPrimary = <T extends { source: string; pageIndex: number }>(arr: T[]) =>
       arr.filter((a) => a.source !== "primary" || a.pageIndex !== cropPage);
 
+    // v2.1.5: слои фрагментов вшитой страницы уходят вместе с фрагментами
+    const keptFragmentsAfterSlice = keepPrimary(cur.placedFragments);
+
     const newAdjustments = { ...cur.pageAdjustments };
     delete newAdjustments[cropPage];
     const newRotations = { ...cur.pageRotations };
@@ -1018,7 +1058,8 @@ async function cropToSelection() {
       currentPage: Math.min(cur.currentPage, totalPages),
       pageRotations: newRotations,
       textAnnotations: keepPrimary(cur.textAnnotations),
-      placedFragments: keepPrimary(cur.placedFragments),
+      placedFragments: keptFragmentsAfterSlice,
+      fragmentEraser: pruneFragmentEraser(cur.fragmentEraser, keptFragmentsAfterSlice),
       eraserStrokes: keepPrimary(cur.eraserStrokes),
       drawingStrokes: keepPrimary(cur.drawingStrokes),
       markAnnotations: keepPrimary(cur.markAnnotations),
@@ -1205,19 +1246,13 @@ async function autoCorrectCurrentPage() {
     ).toString();
 
     // Render page at high resolution
+    // v2.1.5 (пдф.txt п.1): произвольный угол через page-render.ts
     const renderScale = 2;
     const page = await pdfJsDoc.getPage(currentPage);
     const rot = pageRotations[currentPage] || 0;
     const normalizedRot = (((page.rotate || 0) + rot) % 360 + 360) % 360;
-    const viewport = page.getViewport({ scale: renderScale, rotation: normalizedRot });
-
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
+    const canvas = await renderPageToCanvas(page, renderScale, normalizedRot);
     const ctx = canvas.getContext("2d")!;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
 
     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     const { brightnessAdjust, contrastAdjust, info } = analyzePageBrightness(imageData);
@@ -1270,6 +1305,7 @@ async function buildCompressedPdfBlob(dpi: number): Promise<Blob> {
         adjustment: st.pageAdjustments[i] || null,
         fragments: st.placedFragments.filter((f) => f.source === "primary" && f.pageIndex === i),
         eraserStrokes: st.eraserStrokes.filter((e) => e.source === "primary" && e.pageIndex === i),
+        fragmentEraser: st.fragmentEraser,
         drawingStrokes: st.drawingStrokes.filter((d) => d.source === "primary" && d.pageIndex === i),
         textAnnotations: st.textAnnotations.filter((a) => a.source === "primary" && a.pageIndex === i),
         marks: st.markAnnotations.filter((m) => m.source === "primary" && m.pageIndex === i),
@@ -1328,6 +1364,7 @@ async function buildImagesZipBlob(format: "png" | "jpg"): Promise<Blob> {
         adjustment: st.pageAdjustments[phys] || null,
         fragments: st.placedFragments.filter((f) => f.source === "primary" && f.pageIndex === phys),
         eraserStrokes: st.eraserStrokes.filter((e) => e.source === "primary" && e.pageIndex === phys),
+        fragmentEraser: st.fragmentEraser,
         drawingStrokes: st.drawingStrokes.filter((d) => d.source === "primary" && d.pageIndex === phys),
         textAnnotations: st.textAnnotations.filter((a) => a.source === "primary" && a.pageIndex === phys),
         marks: st.markAnnotations.filter((m) => m.source === "primary" && m.pageIndex === phys),
@@ -1553,15 +1590,9 @@ async function renderPrintPreview(
       // Учитываем /Rotate метаданные страницы
       const totalRotation = (((page.rotate || 0) + rotation) % 360 + 360) % 360;
       const scale = 2;
-      const viewport = page.getViewport({ scale, rotation: totalRotation });
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(viewport.width);
-      canvas.height = Math.round(viewport.height);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      // v2.1.5 (пдф.txt п.1): произвольный угол через page-render.ts —
+      // прямой getViewport бросает «Invalid rotation» для не-кратных 90°
+      const canvas = await renderPageToCanvas(page, scale, totalRotation);
       results.push(canvas.toDataURL("image/jpeg", 0.92));
       canvas.width = 0;
       canvas.height = 0;

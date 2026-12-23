@@ -39,6 +39,31 @@ function modeColor(samples: RawSample[]): string {
   return `rgb(${Math.round(best.r / best.n)}, ${Math.round(best.g / best.n)}, ${Math.round(best.b / best.n)})`;
 }
 
+/**
+ * Точки по периметру прямоугольника (координаты документа) — для сэмплирования
+ * фона вокруг ПРЯМОУГОЛЬНОЙ заплатки ластика («Удалить выделенный фрагмент»,
+ * v2.1.5 п.2). Сэмплер смещается наружу от каждой точки на 1.35×radius,
+ * поэтому периметр даёт цвет бумаги сразу за границей прямоугольника.
+ */
+export function rectPerimeterPoints(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): Array<{ x: number; y: number }> {
+  const pts: Array<{ x: number; y: number }> = [];
+  const perSide = 4; // по 5 точек на сторону — достаточно для моды цвета
+  const { x, y, width: w, height: h } = rect;
+  for (let i = 0; i <= perSide; i++) {
+    const tt = i / perSide;
+    pts.push({ x: x + w * tt, y }); // верхняя грань
+    pts.push({ x: x + w * tt, y: y + h }); // нижняя грань
+    pts.push({ x, y: y + h * tt }); // левая грань
+    pts.push({ x: x + w, y: y + h * tt }); // правая грань
+  }
+  return pts;
+}
+
 export function sampleEraserBackgroundColor(
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,

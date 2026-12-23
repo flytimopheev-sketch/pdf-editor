@@ -92,6 +92,10 @@ export interface EraserStroke {
   pageIndex: number;
   points: Array<{ x: number; y: number }>;  // PDF units
   brushSize: number;  // in PDF units
+  /** v2.1.5 (пдф.txt п.2): прямоугольная заплатка (doc/viewport coords) —
+   *  «Правка → Удалить выделенный фрагмент» заливает выделенную область
+   *  цветом фона страницы. points при этом пуст. */
+  rect?: { x: number; y: number; width: number; height: number };
 }
 
 export interface DrawingStroke {
@@ -198,6 +202,9 @@ export interface UndoSnapshot {
   placedFragments: PlacedFragment[];
   textAnnotations: TextAnnotation[];
   eraserStrokes: EraserStroke[];
+  /** v2.1.5 (пдф.txt п.5): ластик слоя — штрихи стирания ВНУТРИ фрагментов
+   *  (ключ = id PlacedFragment, без pageIndex — привязка к фрагменту) */
+  fragmentEraser: Record<string, EraserStroke[]>;
   pageRotations: Record<number, number>;
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
@@ -252,6 +259,10 @@ export interface PdfEditorState {
   clipboardFragment: FragmentData | null;
   placedFragments: PlacedFragment[];
   eraserStrokes: EraserStroke[];
+  /** v2.1.5 (пдф.txt п.5): ластик слоя — Record<fragmentId, EraserStroke[]>.
+   *  Штрихи в БИТМАПНЫХ координатах фрагмента; стёртые пиксели становятся
+   *  прозрачными (destination-out) — документ под слоем не трогается. */
+  fragmentEraser: Record<string, EraserStroke[]>;
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
   markAnnotations: MarkAnnotation[];
@@ -332,6 +343,11 @@ export interface PdfEditorState {
   addEraserStroke: (stroke: EraserStroke) => void;
   removeLastEraserStroke: (source: string, pageIndex: number) => void;
   clearEraserStrokes: (source: string) => void;
+  /** v2.1.5 (пдф.txt п.5): добавить штрих ластика СЛОЯ (внутри фрагмента).
+   *  Штрих хранится по id фрагмента, в битмапных координатах. */
+  addFragmentEraserStroke: (fragmentId: string, stroke: EraserStroke) => void;
+  /** v2.1.5: сбросить все штрихи ластика слоя у фрагмента */
+  clearFragmentEraser: (fragmentId: string) => void;
   setPageAdjustment: (pageIndex: number, adjustment: PageAdjustment) => void;
   clearPageAdjustment: (pageIndex: number) => void;
   /** Режим цвета страницы: "gray" (оттенки серого) / "bw" (чёрно-белое) / null (цветная) */
@@ -529,6 +545,7 @@ interface TabSnapshot {
   textAnnotations: TextAnnotation[];
   placedFragments: PlacedFragment[];
   eraserStrokes: EraserStroke[];
+  fragmentEraser: Record<string, EraserStroke[]>;
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
   markAnnotations: MarkAnnotation[];
@@ -552,7 +569,7 @@ function emptyDocPatch(): Partial<PdfEditorState> {
   return {
     pdfFile: null, fileName: "", totalPages: 0, currentPage: 1, pdfJsDoc: null,
     pageOrder: [], pageSelections: [], pageRotations: {},
-    textAnnotations: [], placedFragments: [], eraserStrokes: [],
+    textAnnotations: [], placedFragments: [], eraserStrokes: [], fragmentEraser: {},
     drawingStrokes: [], stickyNotes: [], markAnnotations: [],
     pageAdjustments: {},
     searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
@@ -575,6 +592,7 @@ function captureTabSnapshot(s: PdfEditorState): TabSnapshot {
     textAnnotations: s.textAnnotations.map((a) => ({ ...a })),
     placedFragments: s.placedFragments.map((f) => ({ ...f })),
     eraserStrokes: s.eraserStrokes.map((st) => ({ ...st, points: [...st.points] })),
+    fragmentEraser: snapshotFragmentEraser(s),
     drawingStrokes: s.drawingStrokes.map((st) => ({ ...st, points: [...st.points] })),
     stickyNotes: s.stickyNotes.map((n) => ({ ...n })),
     markAnnotations: s.markAnnotations.map((m) => ({ ...m })),
@@ -606,6 +624,7 @@ function restoreTabSnapshot(snap: TabSnapshot): Partial<PdfEditorState> {
     textAnnotations: snap.textAnnotations,
     placedFragments: snap.placedFragments,
     eraserStrokes: snap.eraserStrokes,
+    fragmentEraser: snap.fragmentEraser,
     drawingStrokes: snap.drawingStrokes,
     stickyNotes: snap.stickyNotes,
     markAnnotations: snap.markAnnotations,
@@ -634,12 +653,39 @@ async function initPdfJs() {
   return pdfjsLib;
 }
 
+/** v2.1.5: поверхностная копия ластика слоя (ключи = id фрагментов) */
+function snapshotFragmentEraser(
+  s: Pick<PdfEditorState, "fragmentEraser">,
+): Record<string, EraserStroke[]> {
+  const out: Record<string, EraserStroke[]> = {};
+  for (const [id, strokes] of Object.entries(s.fragmentEraser)) {
+    out[id] = strokes.map((st) => ({ ...st, points: [...st.points] }));
+  }
+  return out;
+}
+
+/** v2.1.5: оставить записи ластика слоя только для живых фрагментов
+ *  (вызывается при удалении страниц/фрагментов/обрезке, где слои
+ *  фрагментов уходят вместе с ними). */
+export function pruneFragmentEraser(
+  rec: Record<string, EraserStroke[]>,
+  fragments: PlacedFragment[],
+): Record<string, EraserStroke[]> {
+  const ids = new Set(fragments.map((f) => f.id));
+  const out: Record<string, EraserStroke[]> = {};
+  for (const [id, strokes] of Object.entries(rec)) {
+    if (ids.has(id) && strokes.length > 0) out[id] = strokes;
+  }
+  return out;
+}
+
 /** Fast snapshot: shallow item copies (base64 image data is shared by reference) */
 function captureSnapshot(s: PdfEditorState): UndoSnapshot {
   return {
     placedFragments: s.placedFragments.map((f) => ({ ...f })),
     textAnnotations: s.textAnnotations.map((a) => ({ ...a })),
     eraserStrokes: s.eraserStrokes.map((st) => ({ ...st, points: [...st.points] })),
+    fragmentEraser: snapshotFragmentEraser(s),
     pageRotations: { ...s.pageRotations },
     drawingStrokes: s.drawingStrokes.map((st) => ({ ...st, points: [...st.points] })),
     stickyNotes: s.stickyNotes.map((n) => ({ ...n })),
@@ -662,6 +708,7 @@ function applySnapshot(snapshot: UndoSnapshot): Partial<PdfEditorState> {
     placedFragments: snapshot.placedFragments,
     textAnnotations: snapshot.textAnnotations,
     eraserStrokes: snapshot.eraserStrokes,
+    fragmentEraser: snapshot.fragmentEraser,
     pageRotations: snapshot.pageRotations,
     drawingStrokes: snapshot.drawingStrokes,
     stickyNotes: snapshot.stickyNotes,
@@ -791,6 +838,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   selectedFragment: null, clipboardFragment: null,
   placedFragments: [],
   eraserStrokes: [],
+  fragmentEraser: {},
   drawingStrokes: [],
   stickyNotes: [],
   markAnnotations: [],
@@ -961,6 +1009,9 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     const totalPages = doc.numPages;
     const pageOrder = Array.from({ length: totalPages }, (_, i) => i + 1);
     const oldDoc = get().pdfJsDoc;
+    // v2.1.5: фрагменты нового документа = только не-primary (secondary);
+    // записи ластика слоя удаляемых (primary) фрагментов уходят вместе с ними
+    const keptFragments = get().placedFragments.filter((f) => f.source !== "primary");
     invalidatePageCache();
     set({
       pdfFile: bytes, fileName, pdfJsDoc: doc, totalPages,
@@ -971,7 +1022,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       activeTool: null, zoomLevel: 1.0,
       uiMode: "edit",
       pageAdjustments: get().pageAdjustments,
-      placedFragments: get().placedFragments.filter((f) => f.source !== "primary"),
+      placedFragments: keptFragments,
+      fragmentEraser: pruneFragmentEraser(get().fragmentEraser, keptFragments),
       eraserStrokes: get().eraserStrokes.filter((s) => s.source !== "primary"),
       drawingStrokes: get().drawingStrokes.filter((s) => s.source !== "primary"),
       stickyNotes: get().stickyNotes.filter((n) => n.source !== "primary"),
@@ -995,7 +1047,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       docVersion: s.docVersion + 1,
       pageOrder: [], pageSelections: [], pageRotations: {},
       activeTool: null, zoomLevel: 1.0,
-      textAnnotations: [], placedFragments: [], eraserStrokes: [],
+      textAnnotations: [], placedFragments: [], eraserStrokes: [], fragmentEraser: {},
       drawingStrokes: [], stickyNotes: [], markAnnotations: [],
       pageAdjustments: {},
       selectedFragment: null, clipboardFragment: null,
@@ -1278,6 +1330,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     get().pushHistory(t("Удаление фрагмента"));
     set((s) => ({
       placedFragments: s.placedFragments.filter((f) => f.id !== id),
+      // v2.1.5 (пдф.txt п.5): слой ластика удаляемого фрагмента не нужен
+      fragmentEraser: pruneFragmentEraser(s.fragmentEraser, s.placedFragments.filter((f) => f.id !== id)),
     }));
   },
   bringFragmentToFront: (id) => set((s) => {
@@ -1290,12 +1344,35 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   }),
 
   addEraserStroke: (stroke) => {
-    get().pushHistory(t("Ластик"));
+    // v2.1.5 (пдф.txt п.2): прямоугольная заплатка от «Удалить выделенный фрагмент»
+    get().pushHistory(stroke.rect ? t("Удаление фрагмента") : t("Ластик"));
     set((s) => ({
       eraserStrokes: [...s.eraserStrokes, stroke],
       // Ластик стирает и нарисованное пером: сегменты штрихов под кистью удаляются
       drawingStrokes: erasePenStrokesUnderEraser(s.drawingStrokes, stroke),
     }));
+  },
+
+  // v2.1.5 (пдф.txt п.5): ластик слоя — штрихи в битмапе фрагмента.
+  // Ключ коализинга: непрерывное стирание в одном фрагменте — один слой отмены.
+  addFragmentEraserStroke: (fragmentId, stroke) => {
+    get().pushHistory(t("Ластик слоя"), { key: `frag-erase-${fragmentId}` });
+    set((s) => ({
+      fragmentEraser: {
+        ...s.fragmentEraser,
+        [fragmentId]: [...(s.fragmentEraser[fragmentId] ?? []), stroke],
+      },
+    }));
+  },
+
+  clearFragmentEraser: (fragmentId) => {
+    const s = get();
+    if (!s.fragmentEraser[fragmentId]?.length) return;
+    set((cur) => {
+      const next = { ...cur.fragmentEraser };
+      delete next[fragmentId];
+      return { fragmentEraser: next };
+    });
   },
   removeLastEraserStroke: (source, pageIndex) => {
     const s = get();
@@ -1491,6 +1568,12 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       const newPlaced = placedFragments
         .filter((f) => f.source === "primary" && !remove.has(f.pageIndex))
         .map((f) => ({ ...f, pageIndex: oldToNew[f.pageIndex] ?? f.pageIndex }));
+      // v2.1.5 (пдф.txt п.5): записи ластика слоя страниц-удалений уходят вместе
+      // с их фрагментами (ключи — id фрагментов, remap pageIndex не нужен)
+      const newFragmentEraser = pruneFragmentEraser(
+        get().fragmentEraser,
+        [...get().placedFragments.filter((f) => f.source !== "primary"), ...newPlaced],
+      );
       const newDrawingStrokes = drawingStrokes
         .filter((s) => s.source === "primary" && !remove.has(s.pageIndex))
         .map((s) => ({ ...s, pageIndex: oldToNew[s.pageIndex] ?? s.pageIndex }));
@@ -1522,6 +1605,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
         textAnnotations: [...get().textAnnotations.filter((a) => a.source !== "primary"), ...newAnnotations],
         placedFragments: [...get().placedFragments.filter((f) => f.source !== "primary"), ...newPlaced],
         eraserStrokes: [...get().eraserStrokes.filter((s) => s.source !== "primary"), ...newEraserStrokes],
+        fragmentEraser: newFragmentEraser,
         drawingStrokes: [...get().drawingStrokes.filter((s) => s.source !== "primary"), ...newDrawingStrokes],
         stickyNotes: [...get().stickyNotes.filter((n) => n.source !== "primary"), ...newStickyNotes],
         markAnnotations: [...get().markAnnotations.filter((m) => m.source !== "primary"), ...newMarkAnnotations],

@@ -21,6 +21,7 @@ import { Check, ArrowUp, ArrowDown, RotateCcw, RotateCw, CopyPlus, Trash2 } from
 import { Button } from "@/components/ui/button";
 import { toast } from "@/hooks/use-toast";
 import { t, useLang } from "@/lib/i18n";
+import { renderPageToCanvas } from "@/lib/page-render";
 
 /** Бюджет кэша миниатюр (оценка: длина dataURL ≈ байты JPEG×1.37) */
 const THUMB_CACHE_BYTES = 48 * 1024 * 1024;
@@ -102,7 +103,9 @@ export function ThumbnailSidebar({
     setThumbVersion((v) => v + 1);
   }, []);
 
-  /** Рендер одной миниатюры (с учётом /Rotate метаданных) */
+  /** Рендер одной миниатюры (с учётом /Rotate метаданных).
+   *  v2.1.5 (пдф.txt п.1): произвольный угол (тонкий поворот) через page-render.ts —
+   *  getViewport у pdf.js валиден только для кратных 90°. */
   const renderThumbnail = useCallback(
     async (pageNum: number) => {
       if (!doc) return;
@@ -111,15 +114,7 @@ export function ThumbnailSidebar({
         const pageRot = source === "primary" ? pageRotations[pageNum] || 0 : 0;
         const baseRot = ((page.rotate || 0) % 360 + 360) % 360;
         const normalizedRot = ((baseRot + pageRot) % 360 + 360) % 360;
-        const viewport = page.getViewport({ scale: 0.3, rotation: normalizedRot });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        const canvas = await renderPageToCanvas(page, 0.3, normalizedRot);
         const dataUrl = canvas.toDataURL("image/jpeg", 0.6);
         canvas.width = 0;
         canvas.height = 0;
@@ -228,7 +223,12 @@ export function ThumbnailSidebar({
           const thumb = cacheRef.current.map.get(physPage);
           return (
             <div
-              key={`page-${physPage}-${displayIdx}-${thumbVersion}`}
+              // v2.1.5 (пдф.txt п.4): СТАБИЛЬНЫЙ ключ без thumbVersion. Раньше
+              // ключ менялся при каждом готовом рендере любой миниатюры — весь
+              // список перемонтировался во время прокрутки, и позиция скролла
+              // сбрасывалась к первой странице. thumbVersion остаётся только
+              // триггером перерисовки; <img> обновляется на месте (без remount).
+              key={`page-${physPage}-${displayIdx}`}
               ref={setRef(physPage)}
               data-page={physPage}
               draggable={!isSelectMode && !isProcessing}
