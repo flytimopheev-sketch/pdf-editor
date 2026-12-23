@@ -4,7 +4,7 @@
 
 > Русская версия: [README.md](README.md)
 
-[![Release](https://img.shields.io/badge/release-v2.1.4-emerald)](https://github.com/flytimopheev-sketch/pdf-editor/releases)
+[![Release](https://img.shields.io/badge/release-v2.1.5-emerald)](https://github.com/flytimopheev-sketch/pdf-editor/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![OS](https://img.shields.io/badge/RED%20OS-8%20(x86__64)-blue)](https://redos.red-soft.ru/)
 
@@ -22,10 +22,10 @@
 
 ## Install (RED OS 8)
 
-Download `pdf-editor-2.1.4-1.el8.x86_64.rpm` from [Releases](https://github.com/flytimopheev-sketch/pdf-editor/releases) and:
+Download `pdf-editor-2.1.5-1.el8.x86_64.rpm` from [Releases](https://github.com/flytimopheev-sketch/pdf-editor/releases) and:
 
 ```bash
-sudo dnf install ./pdf-editor-2.1.4-1.el8.x86_64.rpm
+sudo dnf install ./pdf-editor-2.1.5-1.el8.x86_64.rpm
 ```
 
 Or unpack the `tar.gz` and run `sudo ./install.sh`.
