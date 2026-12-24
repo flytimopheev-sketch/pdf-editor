@@ -376,6 +376,37 @@ html.theme-graphite {
   --app-header-bg: linear-gradient(to right, #ffffff, rgba(236, 239, 242, 0.7), #ffffff);
 }
 
+/* ── Новогодняя (v2.1.6, пдф.txt п.3): снежное утро, праздничный красный
+   в основных акцентах и ель в вторичных. Снегопад и украшения —
+   SnowfallOverlay / NewYearDecor (включаются по классу theme-newyear). ── */
+html.theme-newyear {
+  --color-slate-50: #f8fafb;
+  --color-slate-100: #eef4f7;
+  --color-slate-200: #dde8ef;
+  --color-slate-300: #bed3e0;
+  --color-emerald-50: #fef2f2;
+  --color-emerald-100: #fee2e2;
+  --color-emerald-200: #fecaca;
+  --color-emerald-300: #fca5a5;
+  --color-emerald-500: #ef4444;
+  --color-emerald-600: #dc2626;
+  --color-emerald-700: #b91c1c;
+  --color-teal-500: #16a34a;
+  --color-teal-600: #15803d;
+  --app-header-bg: linear-gradient(to right, #ffffff, rgba(254, 226, 226, 0.5), rgba(226, 240, 250, 0.55), #ffffff);
+}
+
+/* Снежная шапка заголовка: мягкое зимнее сияние */
+html.theme-newyear header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(120px 40px at 8% 120%, rgba(220, 38, 38, 0.07), transparent 70%),
+    radial-gradient(160px 50px at 92% 120%, rgba(21, 128, 61, 0.08), transparent 70%);
+}
+
 /* Тёмная + цветовая акцентная тема (Тёмная выбрана после цветовой) */
 html.dark.theme-ocean  { --color-emerald-50:#041e2e; --color-emerald-100:#072c43; --color-emerald-200:#0b3d5c; --color-emerald-600:#0284c7; --color-emerald-700:#38bdf8; }
 html.dark.theme-forest { --color-emerald-50:#05240f; --color-emerald-100:#083318; --color-emerald-200:#0d4722; --color-emerald-600:#16a34a; --color-emerald-700:#4ade80; }
@@ -387,6 +418,9 @@ html.dark.theme-amber { --color-emerald-50:#271a03; --color-emerald-100:#372505;
 html.dark.theme-cherry { --color-emerald-50:#2b0808; --color-emerald-100:#3d0e0e; --color-emerald-200:#551414; --color-emerald-600:#dc2626; --color-emerald-700:#f87171; }
 html.dark.theme-coffee { --color-emerald-50:#251305; --color-emerald-100:#351c08; --color-emerald-200:#48270d; --color-emerald-600:#92400e; --color-emerald-700:#d99957; }
 html.dark.theme-graphite { --color-emerald-50:#171b21; --color-emerald-100:#20252d; --color-emerald-200:#2b333d; --color-emerald-600:#64748b; --color-emerald-700:#9daebd; }
+
+/* Новогодняя поверх тёмной: акценты читаются и в тёмном фоне */
+html.dark.theme-newyear { --color-emerald-50:#2b0808; --color-emerald-100:#3d0e0e; --color-emerald-200:#551414; --color-emerald-600:#dc2626; --color-emerald-700:#f87171; --color-teal-500:#22c55e; --color-teal-600:#16a34a; }
 
 /* ── Print styles: only PDF canvas ─────────────────────────────── */
 @media print {

@@ -10,6 +10,8 @@ const THEME_STORAGE_KEY = "pdf-editor-theme";
 export const THEMES: Array<{ id: string; name: string; dot: string }> = [
   { id: "light", name: "Светлая", dot: "#f1f5f9" },
   { id: "dark", name: "Тёмная", dot: "#0f172a" },
+  // v2.1.6 (пдф.txt п.3): праздничная тема — снег, ёлка, подарки, Дед Мороз
+  { id: "newyear", name: "Новогодняя", dot: "#dc2626" },
   { id: "ocean", name: "Океан", dot: "#0ea5e9" },
   { id: "forest", name: "Лес", dot: "#16a34a" },
   { id: "sunset", name: "Закат", dot: "#f97316" },

@@ -9,6 +9,9 @@ import { Toolbar } from "@/components/pdf-editor/toolbar";
 import { CanvasViewer } from "@/components/pdf-editor/canvas-viewer";
 import { ThumbnailSidebar } from "@/components/pdf-editor/thumbnail-sidebar";
 import { SaveAsDialog } from "@/components/pdf-editor/save-as-dialog";
+// v2.1.6 (пдф.txt п.2/3): диалог сжатия и новогодняя тема (снегопад)
+import { CompressDialog } from "@/components/pdf-editor/compress-dialog";
+import { SnowfallOverlay } from "@/components/pdf-editor/snowfall-overlay";
 import { StatusBar } from "@/components/pdf-editor/status-bar";
 import { CommandPalette } from "@/components/pdf-editor/command-palette";
 import { ShortcutsDialog, openShortcutsDialog } from "@/components/pdf-editor/shortcuts-dialog";
@@ -1278,8 +1281,26 @@ async function autoCorrectCurrentPage() {
   }
 }
 
-/** Сборка сжатого PDF (страницы → изображения с заданным DPI) */
-async function buildCompressedPdfBlob(dpi: number): Promise<Blob> {
+/** Параметры сжатия PDF (v2.1.6, пдф.txt п.2 — как в FineReader) */
+export interface PdfCompressSettings {
+  /** Целевой DPI растра страниц (72–300) */
+  dpi: number;
+  /** Качество JPEG 0..1 */
+  quality: number;
+  /** Цветовой режим: цветной / оттенки серого / чёрно-белый */
+  mode: "color" | "gray" | "bw";
+}
+
+/** Сборка сжатого PDF (страницы → изображения с заданным DPI и качеством).
+ *  v2.1.6 (пдф.txt п.2): добавлены качество JPEG и цветовой режим
+ *  (оттенки серого / ч-б дают дополнительное сжатие для сканов) —
+ *  как в FineReader: большие файлы сжимаются в разы при сохранении
+ *  читаемости текста. */
+async function buildCompressedPdfBlob(
+  dpi: number,
+  quality = 0.85,
+  mode: "color" | "gray" | "bw" = "color",
+): Promise<Blob> {
   const s = usePdfEditorStore.getState();
   const { pdfFile, pdfJsDoc } = s;
   if (!pdfFile || !pdfJsDoc) throw new Error("Документ не открыт");
@@ -1298,11 +1319,21 @@ async function buildCompressedPdfBlob(dpi: number): Promise<Blob> {
       const rot = st.pageRotations[i] || 0;
       const normalizedRot = ((rot % 360) + 360) % 360;
 
+      // v2.1.6: цветовой режим сжатия — Inject в регулировки страницы
+      // (оттенки серого / бинаризация выполняются существующим кодом composite)
+      const userAdj = st.pageAdjustments[i] || null;
+      let adj = userAdj;
+      if (mode === "gray") {
+        adj = { ...(userAdj || { brightness: 0, contrast: 0 }), colorMode: "gray" };
+      } else if (mode === "bw") {
+        adj = { ...(userAdj || { brightness: 0, contrast: 0 }), colorMode: "bw" };
+      }
+
       // Bake all annotation layers so compression never loses edits
       let finalCanvas = await compositePageCanvas(pdfJsDoc, i, {
         renderScale: scaleFactor,
         rotation: normalizedRot,
-        adjustment: st.pageAdjustments[i] || null,
+        adjustment: adj,
         fragments: st.placedFragments.filter((f) => f.source === "primary" && f.pageIndex === i),
         eraserStrokes: st.eraserStrokes.filter((e) => e.source === "primary" && e.pageIndex === i),
         fragmentEraser: st.fragmentEraser,
@@ -1316,7 +1347,7 @@ async function buildCompressedPdfBlob(dpi: number): Promise<Blob> {
         finalCanvas = autoCropCanvas(finalCanvas);
       }
 
-      const jpegDataUrl = finalCanvas.toDataURL("image/jpeg", 0.85);
+      const jpegDataUrl = finalCanvas.toDataURL("image/jpeg", quality);
       const jpegBytes = dataUrlToBytes(jpegDataUrl);
 
       const pageW = finalCanvas.width / scaleFactor;
@@ -1739,8 +1770,14 @@ export default function HomePage() {
         onSaved: () => usePdfEditorStore.getState().markSaved(),
       });
     };
-    const handleCompress = (e: Event) => {
-      const dpi = (e as CustomEvent).detail?.dpi || 150;
+    // v2.1.6 (пдф.txt п.2): событие «pdf-compress» теперь открывает диалог
+    // сжатия (см. compress-dialog.tsx), а сюда приходит «pdf-compress-run»
+    // с выбранными настройками — дальше стандартный диалог «Сохранить как».
+    const handleCompressRun = (e: Event) => {
+      const detail = (e as CustomEvent).detail as PdfCompressSettings | undefined;
+      const dpi = detail?.dpi || 150;
+      const quality = typeof detail?.quality === "number" ? detail.quality : 0.85;
+      const mode = detail?.mode === "gray" || detail?.mode === "bw" ? detail.mode : "color";
       const s = usePdfEditorStore.getState();
       if (!s.pdfFile || !s.pdfJsDoc) return;
       requestSaveAs({
@@ -1749,7 +1786,7 @@ export default function HomePage() {
         accept: { "application/pdf": [".pdf"] },
         typeLabel: "PDF документ",
         scopeHint: "страницы будут преобразованы в изображения со слоями",
-        getBlob: () => buildCompressedPdfBlob(dpi),
+        getBlob: () => buildCompressedPdfBlob(dpi, quality, mode),
       });
     };
     const handleCrop = () => autoCropCurrentPage();
@@ -1823,7 +1860,7 @@ export default function HomePage() {
     window.addEventListener("pdf-save", handleSave);
     window.addEventListener("pdf-save-as", handleSaveAsEv);
     window.addEventListener("pdf-close-document", handleCloseDocumentEv);
-    window.addEventListener("pdf-compress", handleCompress);
+    window.addEventListener("pdf-compress-run", handleCompressRun);
     window.addEventListener("pdf-autocrop", handleCrop);
     window.addEventListener("pdf-autocorrect", handleAutoCorrect);
     window.addEventListener("pdf-print", handlePrintEv);
@@ -1836,7 +1873,7 @@ export default function HomePage() {
       window.removeEventListener("pdf-save", handleSave);
       window.removeEventListener("pdf-save-as", handleSaveAsEv);
       window.removeEventListener("pdf-close-document", handleCloseDocumentEv);
-      window.removeEventListener("pdf-compress", handleCompress);
+      window.removeEventListener("pdf-compress-run", handleCompressRun);
       window.removeEventListener("pdf-autocrop", handleCrop);
       window.removeEventListener("pdf-autocorrect", handleAutoCorrect);
       window.removeEventListener("pdf-print", handlePrintEv);
@@ -2154,6 +2191,12 @@ export default function HomePage() {
 
       {/* Диалог «Сохранить как» — спрашивает имя/место перед сохранением и экспортом */}
       <SaveAsDialog />
+
+      {/* v2.1.6 (пдф.txt п.2): диалог «Сжать PDF» — пресеты DPI/качества как в FineReader */}
+      <CompressDialog />
+
+      {/* v2.1.6 (пдф.txt п.3): снегопад — активен только в теме «Новогодняя» */}
+      <SnowfallOverlay />
 
       {/* П.26: палитра команд (Ctrl+K) */}
       <CommandPalette />

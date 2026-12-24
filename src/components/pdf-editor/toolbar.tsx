@@ -1641,22 +1641,24 @@ export function Toolbar() {
   };
 
   // ── Тонкий поворот (±1°) — события из меню «⋯» и палитры
+  // v2.1.6 (пдф.txt п.1): без блокирующего confirm() — на Linux/Electron
+  // нативный диалог мог показаться позади окна, и казалось, что поворот
+  // «не работает». Теперь поворот применяется СРАЗУ, а предупреждение
+  // о растровом преобразовании показывается неблокирующим toast'ом
+  // (всегда можно отменить Ctrl+Z).
   useEffect(() => {
     const onFineRotate = (e: Event) => {
       const deg = (e as CustomEvent).detail?.deg || 0;
       const st = usePdfEditorStore.getState();
       const currentRot = st.pageRotations[st.currentPage] || 0;
       const newRot = ((currentRot + deg) % 360 + 360) % 360;
-      if (newRot % 90 !== 0) {
-        const confirmed = confirm(
-          '⚠️ Растровый поворот\n\n' +
-          'Поворот на ' + deg + '° (итого ' + newRot + '°) преобразует страницу в изображение при сохранении.\n' +
-          'Текст станет нередактируемым.\n\n' +
-          'Продолжить?'
-        );
-        if (!confirmed) return;
-      }
       st.rotatePage(deg);
+      if (newRot % 90 !== 0) {
+        toast({
+          title: t('Страница повёрнута на {0}° (итого {1}°)', [String(deg), String(newRot)]),
+          description: t('При сохранении страница станет изображением. Отменить — Ctrl+Z.'),
+        });
+      }
     };
     const onDeleteSelected = () => {
       const st = usePdfEditorStore.getState();

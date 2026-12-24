@@ -55,6 +55,46 @@ const EN: Record<string, string> = {
   "Обновить": "Refresh",
   "Закрыть": "Close",
 
+  // ── v2.1.6: тонкий поворот без блокирующего диалога (пдф.txt п.1) ──
+  "Страница повёрнута на {0}° (итого {1}°)": "Page rotated by {0}° (now {1}°)",
+  "При сохранении страница станет изображением. Отменить — Ctrl+Z.":
+    "On save the page will become an image. Undo with Ctrl+Z.",
+
+  // ── v2.1.6: диалог «Сжать PDF» (пдф.txt п.2) ──
+  "Сжать PDF": "Compress PDF",
+  "Страницы будут преобразованы в изображения (как в FineReader). Все правки — подписи, текст, ластик — сохранятся.":
+    "Pages will be converted to images (like FineReader). All edits — signatures, text, eraser — are kept.",
+  "Размер документа": "Document size",
+  "результат": "expected result",
+  "обычно в 5–10 раз меньше": "usually 5–10× smaller",
+  "обычно в 2–5 раз меньше": "usually 2–5× smaller",
+  "обычно в 1.5–3 раза меньше": "usually 1.5–3× smaller",
+  "небольшое уменьшение": "small reduction",
+  "Уровень сжатия": "Compression level",
+  "Максимальное — 100 DPI": "Maximum — 100 DPI",
+  "Сильное — 150 DPI": "Strong — 150 DPI",
+  "Среднее — 200 DPI": "Medium — 200 DPI",
+  "Высокое качество — 300 DPI": "High quality — 300 DPI",
+  "Самый маленький файл: обычно в 5–10 раз меньше. Текст остаётся читаемым, фото — заметно мягче.":
+    "Smallest file: usually 5–10× smaller. Text stays readable, photos are noticeably softer.",
+  "Рекомендуется для сканов документов: обычно в 2–5 раз меньше, текст чёткий.":
+    "Recommended for document scans: usually 2–5× smaller, text stays crisp.",
+  "Баланс размера и качества: обычно в 1.5–3 раза меньше.":
+    "Balance of size and quality: usually 1.5–3× smaller.",
+  "Минимальное сжатие, подходит для печати. Страницы станут изображениями.":
+    "Minimal compression, good for printing. Pages become images.",
+  "Цвет страниц": "Page colors",
+  "Цветной": "Color",
+  "Цветной — без изменений, подходит для документов с картинками.":
+    "Color — unchanged, best for documents with pictures.",
+  "Оттенки серого — дополнительно уменьшает файл для текстовых сканов.":
+    "Grayscale — shrinks text scans even further.",
+  "Чёрно-белый — максимальная экономия для сканов текста (подписи и цветные пометки останутся цветными).":
+    "Black and white — maximum savings for text scans (signatures and colored marks stay colored).",
+  "Совет: если документ текстовый (без сканов), обычное сохранение уже даёт маленький файл — сжатие может его даже увеличить.":
+    "Tip: for text-based (non-scanned) PDFs a normal save already produces a small file — compression may even enlarge it.",
+  "Сжать и выбрать место": "Compress and choose location",
+
   // ── Тулбар ──
   "Открыть PDF или изображение (JPEG / PNG → PDF). Несколько PDF — откроются вместе":
     "Open PDF or image (JPEG / PNG → PDF). Multiple PDFs are opened together",

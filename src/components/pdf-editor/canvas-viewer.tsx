@@ -30,6 +30,8 @@ import { useToast } from "@/hooks/use-toast";
 import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move, GripVertical, X } from "lucide-react";
 import { t, useLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
+// v2.1.6 (пдф.txt п.3): новогоднее оформление приветственного экрана
+import { NewYearDecor, useNewYearTheme } from "./newyear-decor";
 
 interface CanvasViewerProps {
   source: "primary" | "secondary";
@@ -212,6 +214,8 @@ function drawSmoothStrokeLive(
 
 export function CanvasViewer({ source }: CanvasViewerProps) {
   useLang();
+  // v2.1.6: активна ли новогодняя тема (снежная сценка в пустом состоянии)
+  const isNewYear = useNewYearTheme();
   // П.16: точечные селекторы вместо подписки на весь store.
   // Действия zustand стабильны — их селекторы не вызывают перерисовку.
   const store = {
@@ -535,8 +539,19 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   }, [myFragments]);
 
   // ---------- Render PDF page to canvas (with bitmap cache) ----------
+  // v2.1.6 (пдф.txt п.1): generation-guard против гонки асинхронных рендеров.
+  // Раньше при быстрых сменах поворота/страницы/масштаба два рендера шли
+  // параллельно (await getPage…), и УСТАРЕВШИЙ завершался последним —
+  // перезаписывал канвас старыми размерами/содержимым: страница визуально
+  // «откатывалась» (выглядело как «поворот на 1° не работает»). Теперь:
+  // 1) каждый рендер получает номер поколения; после каждого await
+  //    проверяем актуальность — устаревший тихо выходит;
+  // 2) сам рендер идёт в ОТДЕЛЬНЫЙ канвас, запись в живой канвас —
+  //    синхронная и только если рендер всё ещё актуален.
+  const renderGenRef = useRef(0);
   const renderPage = useCallback(async () => {
     if (!doc || !canvasRef.current) return;
+    const gen = ++renderGenRef.current;
     // Self-heal: страница вне диапазона (например, после отмены добавленных страниц)
     if (currentPage > doc.numPages || currentPage < 1) {
       const safe = Math.max(1, Math.min(currentPage, doc.numPages || 1));
@@ -548,6 +563,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
 
     try {
       const page = await doc.getPage(currentPage);
+      // Пока ждали страницу мог начаться более новый рендер — не мешаем ему
+      if (gen !== renderGenRef.current) return;
       // Учитываем /Rotate метаданные страницы: итог = метаданные + пользовательский
       const baseRotation = ((page.rotate || 0) % 360 + 360) % 360;
       const totalRotation = ((baseRotation + rotation) % 360 + 360) % 360;
@@ -575,11 +592,16 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(cached, 0, 0);
       } else {
-        // Render PDF page (кэш промахнулся — рендерим с доворотом)
-        await renderPageToCanvas(page, scale, totalRotation, canvas);
+        // Render PDF page в отдельный канвас (кэш промахнулся — рендерим с доворотом);
+        // запись в живой канвас ниже — только если рендер всё ещё актуален
+        const rendered = await renderPageToCanvas(page, scale, totalRotation);
+        if (gen !== renderGenRef.current) return;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(rendered, 0, 0);
         // Cache as ImageBitmap
         try {
-          const bitmap = await createImageBitmap(canvas);
+          const bitmap = await createImageBitmap(rendered);
           setCachedBitmap(key, bitmap);
         } catch {
           // ImageBitmap not supported in some contexts, skip cache
@@ -592,6 +614,7 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         applyColorModeToPageCanvas(canvas, "bw");
       }
 
+      if (gen !== renderGenRef.current) return;
       if (overlayCanvasRef.current) {
         overlayCanvasRef.current.width = dims.width;
         overlayCanvasRef.current.height = dims.height;
@@ -600,7 +623,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     } catch (err) {
       console.error("Error rendering page:", err);
     } finally {
-      setRendering(false);
+      // Актуальный рендер сам снимет индикатор; устаревший не трогает его
+      if (gen === renderGenRef.current) setRendering(false);
     }
   }, [doc, currentPage, zoom, rotation, source, scale, docVersion, currentAdjustment?.colorMode]);
 
@@ -2497,18 +2521,22 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
               style={{ background: "color-mix(in srgb, var(--color-emerald-50) 40%, transparent)" }}
             />
           )}
-          <div className="relative mb-6">
-            <div
-              className="absolute -inset-4 rounded-[2rem] blur-2xl"
-              style={{ background: "color-mix(in srgb, var(--color-emerald-400) 15%, transparent)" }}
-            />
-            <div
-              className="relative h-24 w-24 rounded-3xl overflow-hidden ring-1 ring-black/10"
-              style={{ boxShadow: "0 25px 50px -12px color-mix(in srgb, var(--color-emerald-500) 30%, transparent)" }}
-            >
-              <img src="/logo-new2.png" alt="Редактор PDF" className="h-full w-full object-cover" />
+          {isNewYear ? (
+            <NewYearDecor className="relative mb-6 w-[300px] max-w-[85vw] drop-shadow-sm" />
+          ) : (
+            <div className="relative mb-6">
+              <div
+                className="absolute -inset-4 rounded-[2rem] blur-2xl"
+                style={{ background: "color-mix(in srgb, var(--color-emerald-400) 15%, transparent)" }}
+              />
+              <div
+                className="relative h-24 w-24 rounded-3xl overflow-hidden ring-1 ring-black/10"
+                style={{ boxShadow: "0 25px 50px -12px color-mix(in srgb, var(--color-emerald-500) 30%, transparent)" }}
+              >
+                <img src="/logo-new2.png" alt="Редактор PDF" className="h-full w-full object-cover" />
+              </div>
             </div>
-          </div>
+          )}
           <p className="text-lg font-semibold text-slate-400">
             {dropActive ? t("Отпустите файл — откроем!") : t("Добро пожаловать в Редактор PDF")}
           </p>
