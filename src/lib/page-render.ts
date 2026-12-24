@@ -28,6 +28,14 @@ function splitRotation(rotation: number): { q90: number; remainder: number } {
   return { q90, remainder };
 }
 
+/** Ближайшее кратное 90° значение угла (валидно для pdf.js getViewport).
+ *  v2.1.7: нужно для приведения страницы с «тонким» поворотом (±1°)
+ *  обратно к исходному размеру при сохранении. */
+export function nearestRotation90(rotation: number): number {
+  const rotNorm = ((rotation % 360) + 360) % 360;
+  return ((Math.round(rotNorm / 90) * 90) % 360 + 360) % 360;
+}
+
 /** Итоговые размеры канваса для (page, scale, rotation) БЕЗ рендера —
  *  нужно, чтобы проверить битмап-кэш до дорогой отрисовки страницы. */
 export function getPageRenderDims(

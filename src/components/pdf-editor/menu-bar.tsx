@@ -381,6 +381,14 @@ export function MenuBar() {
           disabled={!pdfFile}
           onClick={() => { close(); dispatch("pdf-export-image", { detail: { format: "jpg" } }); }}
         />
+        {/* v2.1.7 (пдф.txt п.2): «Максимального сжатия нет» — явный пункт
+            меню с максимальной степенью сжатия (96 DPI, JPEG 0.4) */}
+        <MenuItem
+          icon={<ImageDown className="w-4 h-4" />}
+          label={t("Сжать PDF — максимальное сжатие")}
+          disabled={!pdfFile}
+          onClick={() => { close(); dispatch("pdf-compress", { detail: { dpi: 96 } }); }}
+        />
         <MenuItem
           icon={<ImageDown className="w-4 h-4" />}
           label={`${t("Сжать PDF (DPI)")} — 150`}

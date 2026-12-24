@@ -67,16 +67,19 @@ const EN: Record<string, string> = {
   "Размер документа": "Document size",
   "результат": "expected result",
   "обычно в 5–10 раз меньше": "usually 5–10× smaller",
+  // v2.1.7 (пдф.txt п.2): максимальный пресет усилен до 96 DPI / 0.4
+  "обычно в 6–12 раз меньше": "usually 6–12× smaller",
+  "Сжать PDF — максимальное сжатие": "Compress PDF — maximum compression",
   "обычно в 2–5 раз меньше": "usually 2–5× smaller",
   "обычно в 1.5–3 раза меньше": "usually 1.5–3× smaller",
   "небольшое уменьшение": "small reduction",
   "Уровень сжатия": "Compression level",
-  "Максимальное — 100 DPI": "Maximum — 100 DPI",
+  "Максимальное — 96 DPI": "Maximum — 96 DPI",
   "Сильное — 150 DPI": "Strong — 150 DPI",
   "Среднее — 200 DPI": "Medium — 200 DPI",
   "Высокое качество — 300 DPI": "High quality — 300 DPI",
-  "Самый маленький файл: обычно в 5–10 раз меньше. Текст остаётся читаемым, фото — заметно мягче.":
-    "Smallest file: usually 5–10× smaller. Text stays readable, photos are noticeably softer.",
+  "Самый маленький файл: обычно в 6–12 раз меньше. Текст остаётся читаемым, фото — заметно мягче.":
+    "Smallest file: usually 6–12× smaller. Text stays readable, photos are noticeably softer.",
   "Рекомендуется для сканов документов: обычно в 2–5 раз меньше, текст чёткий.":
     "Recommended for document scans: usually 2–5× smaller, text stays crisp.",
   "Баланс размера и качества: обычно в 1.5–3 раза меньше.":

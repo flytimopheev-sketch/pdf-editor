@@ -2522,7 +2522,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
             />
           )}
           {isNewYear ? (
-            <NewYearDecor className="relative mb-6 w-[300px] max-w-[85vw] drop-shadow-sm" />
+            // v2.1.7 (пдф.txt п.4): сцена покрупнее (было 300px) —
+            // персонажи и ёлка хорошо различимы
+            <NewYearDecor className="relative mb-6 w-[460px] max-w-[92vw] drop-shadow-sm" />
           ) : (
             <div className="relative mb-6">
               <div

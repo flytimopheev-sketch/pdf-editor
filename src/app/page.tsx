@@ -37,7 +37,7 @@ import {
 import appPackage from "../../package.json";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
 import { sampleEraserBackgroundColor, rectPerimeterPoints } from "@/lib/eraser-bg";
-import { renderPageToCanvas } from "@/lib/page-render";
+import { renderPageToCanvas, nearestRotation90 } from "@/lib/page-render";
 import { applyFragmentEraserToImage } from "@/lib/fragment-erase";
 import { pruneFragmentEraser } from "@/lib/pdf-store";
 import { sanitizePdfMetadata } from "@/lib/pdf-utils";
@@ -185,6 +185,25 @@ function autoCropCanvas(sourceCanvas: HTMLCanvasElement): HTMLCanvasElement {
   cropCtx.drawImage(sourceCanvas, left, top, cropW, cropH, 0, 0, cropW, cropH);
 
   return cropped;
+}
+
+/** Центровая обрезка канваса до targetW×targetH (v2.1.7).
+ *  «Тонкий поворот» (±1°) увеличивает канвас до описанного прямоугольника —
+ *  обрезаем его обратно к исходному размеру страницы по центру. */
+function centerCropCanvas(src: HTMLCanvasElement, targetW: number, targetH: number): HTMLCanvasElement {
+  const w = Math.max(1, Math.min(targetW, src.width));
+  const h = Math.max(1, Math.min(targetH, src.height));
+  const sx = Math.floor((src.width - w) / 2);
+  const sy = Math.floor((src.height - h) / 2);
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext("2d");
+  if (!ctx) return src;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(src, sx, sy, w, h, 0, 0, w, h);
+  return out;
 }
 
 /** Rotate a canvas by given degrees */
@@ -679,6 +698,23 @@ async function compositePageCanvas(
   // 7. Sticky notes
   for (const note of stickyNotes) {
     drawStickyOnCanvas(ctx, note, renderScale);
+  }
+
+  // v2.1.7 (пдф.txt п.1): «тонкий поворот» (±1°) при сохранении больше не
+  // меняет размер страницы. Раньше сохранялся весь описанный прямоугольник
+  // повёрнутой страницы: A4 595×842 превращался в 610×852 с белыми
+  // клиньями по углам — выглядело так, будто «поворот на 1° не работает».
+  // Теперь приводим страницу к исходному размеру (размерам при ближайшем
+  // кратном 90° угле) центровой обрезкой: содержимое остаётся повёрнутым,
+  // геометрия файла — как у оригинала.
+  if (rotation !== 0 && effRotation % 90 !== 0) {
+    const q90 = nearestRotation90(effRotation);
+    const baseViewport = pdfjsPage.getViewport({ scale: 1, rotation: q90 });
+    return centerCropCanvas(
+      compCanvas,
+      Math.round(baseViewport.width * renderScale),
+      Math.round(baseViewport.height * renderScale),
+    );
   }
 
   return compCanvas;
@@ -1343,10 +1379,9 @@ async function buildCompressedPdfBlob(
         stickyNotes: st.stickyNotes.filter((n) => n.source === "primary" && n.pageIndex === i),
       });
 
-      if (normalizedRot !== 0 && normalizedRot % 90 !== 0) {
-        finalCanvas = autoCropCanvas(finalCanvas);
-      }
-
+      // v2.1.7: обрезка к исходному размеру выполняется внутри
+      // compositePageCanvas — сохраняется и здесь, и при обычном сохранении;
+      // прежний autoCropCanvas резал по контенту и менял размер страницы.
       const jpegDataUrl = finalCanvas.toDataURL("image/jpeg", quality);
       const jpegBytes = dataUrlToBytes(jpegDataUrl);
 
