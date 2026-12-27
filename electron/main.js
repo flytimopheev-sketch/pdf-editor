@@ -5,8 +5,32 @@ const os = require("os");
 const { spawn } = require("child_process");
 const net_ = require("net");
 
-// Движки обработки PDF (ROADMAP п. 5): qpdf / LibreOffice / MS Office / python
-const { detectEngines } = require("./engines");
+// Движки обработки PDF (ROADMAP п. 5): qpdf / LibreOffice / MS Office / python.
+// v2.2.1 FIX: require защищён — раньше отсутствие файла electron/engines.js
+// в пакете ронило приложение целиком («Cannot find module './engines'»,
+// ошибка старта сборок 2.2.0). Теперь при отсутствии модуля функции движков
+// деградируют до «недоступно», остальное приложение продолжает работать.
+let detectEngines = () => ({
+  qpdf: null,
+  soffice: null,
+  msWord: false,
+  msExcel: false,
+  msPowerPoint: false,
+  python: null,
+  pythonPymupdf: false,
+  pythonPikepdf: false,
+  pythonRapidocr: false,
+  platform: process.platform,
+  unavailable: true,
+});
+try {
+  const enginesMod = require("./engines");
+  if (enginesMod && typeof enginesMod.detectEngines === "function") {
+    detectEngines = enginesMod.detectEngines;
+  }
+} catch (e) {
+  console.warn("[main] electron/engines.js недоступен — внешние движки отключены:", (e && e.message) || e);
+}
 
 let mainWindow = null;
 let serverProcess = null;

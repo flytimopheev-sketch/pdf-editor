@@ -3406,17 +3406,23 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
               if (!open) closeNativeDialog();
             }}
           >
-            <DialogContent className="max-w-md" showCloseButton={false}>
-              <DialogHeader>
+            {/* v2.2.1 FIX: длинный исходный текст/имя шрифта выталкивали содержимое
+                за рамки диалога (grid-элемент без min-w-0 не сжимается) — текст
+                теперь переносится и ограничен, контейнер не шире экрана. */}
+            <DialogContent
+              className="max-w-[min(28rem,calc(100vw-2rem))] min-w-0"
+              showCloseButton={false}
+            >
+              <DialogHeader className="min-w-0">
                 <DialogTitle className="text-base">{t("Нативная правка текста")}</DialogTitle>
               </DialogHeader>
-              <div className="space-y-3">
+              <div className="min-w-0 space-y-3">
                 {nativeSelected && (
-                  <div className="text-[11px] leading-snug text-slate-500">
-                    <span className="block truncate">
+                  <div className="min-w-0 text-[11px] leading-snug text-slate-500">
+                    <span className="block line-clamp-2 [overflow-wrap:anywhere]">
                       {t("Исходный текст")}: «{nativeSelected.text}»
                     </span>
-                    <span>
+                    <span className="block [overflow-wrap:anywhere]">
                       {t("Шрифт")}: {nativeSelected.baseFontName}
                       {nativeSelected.isCid ? " · CID" : ""}
                     </span>
@@ -3442,10 +3448,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
                     }}
                     rows={3}
                     autoFocus
-                    className="w-full rounded-md border border-slate-200 bg-transparent px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-emerald-400 dark:border-zinc-700"
+                    className="max-h-48 w-full resize-y overflow-y-auto rounded-md border border-slate-200 bg-transparent px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-emerald-400 dark:border-zinc-700"
                   />
                 </div>
-                <div className="flex items-end gap-4">
+                <div className="flex flex-wrap items-end gap-4">
                   <div className="space-y-1.5">
                     <Label htmlFor="native-text-size">{t("Кегль")}</Label>
                     <Input

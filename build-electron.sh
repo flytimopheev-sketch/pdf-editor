@@ -92,9 +92,19 @@ fi
 # Sourcemap'ы: чистим весь app-каталог (в _next попадают карты инструментальных чанков)
 find "$PACKAGE_DIR/app" -name "*.map" -type f -delete 2>/dev/null || true
 
-# Copy Electron files
-cp "$PROJECT_DIR/electron/main.js" "$PACKAGE_DIR/electron/main.js"
-cp "$PROJECT_DIR/electron/preload.js" "$PACKAGE_DIR/electron/preload.js"
+# Copy Electron files — ВСЕ JS-модули electron-слоя (main, preload, engines):
+# v2.2.1 FIX: раньше копировались только main.js и preload.js, из-за чего
+# `require("./engines")` в main.js ронял приложение при запуске
+# («Cannot find module './engines'» — ошибка старта Windows/РЕД ОС сборок 2.2.0).
+for jsf in "$PROJECT_DIR/electron/"*.js; do
+  [ -f "$jsf" ] && cp "$jsf" "$PACKAGE_DIR/electron/"
+done
+
+# Python-воркер RapidOCR рядом с ocr-service.js: если на машине пользователя
+# установлен python3 + rapidocr (pip install -r requirements-optional.txt),
+# OCR-сервис поднимет движок PP-OCRv5; иначе — офлайн-фолбэк tesseract.js.
+[ -f "$PROJECT_DIR/mini-services/ocr-service/rapidocr_worker.py" ] && \
+  cp "$PROJECT_DIR/mini-services/ocr-service/rapidocr_worker.py" "$PACKAGE_DIR/app/"
 
 # ── Скрипты движков (п. 5 дорожной карты) ───────────────────────────
 # PyMuPDF-скрипт оптимизации для electron/engines.js — копируется в пакет,

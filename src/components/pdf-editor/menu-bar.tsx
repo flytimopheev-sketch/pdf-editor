@@ -30,6 +30,7 @@ import {
   Info, BookOpen, Check, RotateCcw, RotateCw, FileText, Mail, FolderOpenDot,
   FileSearch,
   FileDown, FileSpreadsheet, FileImage, ImageDown, SlidersHorizontal, Globe,
+  FilePenLine,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
@@ -590,6 +591,15 @@ export function MenuBar() {
           icon={<RotateCcw className="w-4 h-4" />}
           label={t("Показать все инструменты")}
           onClick={() => { showAllToolbar(); }}
+        />
+        <MenuSep />
+        {/* v2.2.1 (запрос пользователя): прямой запуск нативной правки текста
+            из меню «Инструменты» — раньше инструмент был только на панели */}
+        <MenuItem
+          icon={<FilePenLine className="w-4 h-4" />}
+          label={t("Правка текста (нативно)")}
+          disabled={!pdfFile}
+          onClick={() => { close(); usePdfEditorStore.getState().setActiveTool("native-text"); }}
         />
         <MenuSep />
         {/*

@@ -77,13 +77,17 @@ fi
 
 find "$STAGE/app" -name "*.map" -type f -delete 2>/dev/null || true
 
-# Electron-слой: main.js, preload.js, скрипты движков (pymupdf и др.)
-cp "$PROJECT_DIR/electron/main.js" "$STAGE/electron/main.js"
-cp "$PROJECT_DIR/electron/preload.js" "$STAGE/electron/preload.js"
+# Electron-слой: ВСЕ JS-модули (main, preload, engines — см. фикс 2.2.1) + скрипты движков
+for jsf in "$PROJECT_DIR/electron/"*.js; do
+  [ -f "$jsf" ] && cp "$jsf" "$STAGE/electron/"
+done
 if [ -d "$PROJECT_DIR/electron/scripts" ]; then
   mkdir -p "$STAGE/electron/scripts"
   cp "$PROJECT_DIR/electron/scripts/"*.py "$STAGE/electron/scripts/" 2>/dev/null || true
 fi
+# Python-воркер RapidOCR рядом с ocr-service.js (опциональный движок OCR)
+[ -f "$PROJECT_DIR/mini-services/ocr-service/rapidocr_worker.py" ] && \
+  cp "$PROJECT_DIR/mini-services/ocr-service/rapidocr_worker.py" "$STAGE/app/"
 
 # Опциональные python-движки: файл зависимостей + скрипт установки (документация)
 cp "$PROJECT_DIR/requirements-optional.txt" "$STAGE/" 2>/dev/null || true

@@ -22,6 +22,8 @@ export const TOOLBAR_ITEMS: Array<{ id: string; label: string }> = [
   { id: "save", label: "Сохранить" },
   { id: "rotate", label: "Поворот ±90°" },
   { id: "text", label: "Текст" },
+  // v2.2.1: нативная правка текста — управляется галочкой в меню «Инструменты»
+  { id: "native-text", label: "Правка текста (нативно)" },
   { id: "select", label: "Выделить фрагмент" },
   { id: "pen", label: "Перо" },
   { id: "pen-settings", label: "Настройки пера и ластика" },
