@@ -29,7 +29,7 @@ import {
   CircleSlash, Palette, Crop, Scissors, FileOutput, Settings,
   Info, BookOpen, Check, RotateCcw, RotateCw, FileText, Mail, FolderOpenDot,
   FileSearch,
-  FileDown, FileSpreadsheet, FileImage, ImageDown, SlidersHorizontal,
+  FileDown, FileSpreadsheet, FileImage, ImageDown, SlidersHorizontal, Globe,
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
@@ -312,6 +312,22 @@ export function MenuBar() {
           icon={<ImagePlus className="w-4 h-4" />}
           label={t("Открыть изображения (JPEG / PNG → PDF)")}
           onClick={() => { close(); dispatch("pdf-open-images-dialog"); }}
+        />
+        {/* ROADMAP п. 3: Office-документ → PDF (тот же обработчик, что у нативного
+            меню Ctrl+Alt+O — IPC «import-office-doc» → page.tsx) */}
+        <MenuItem
+          icon={<FileSpreadsheet className="w-4 h-4" />}
+          label={t("Открыть Office-документ…")}
+          shortcut="Ctrl+Alt+O"
+          onClick={() => { close(); dispatch("pdf-office-import"); }}
+        />
+        {/* ROADMAP п. 6: веб-страница → PDF (тот же обработчик, что у нативного
+            меню Ctrl+Shift+U — окно диалога в page.tsx) */}
+        <MenuItem
+          icon={<Globe className="w-4 h-4" />}
+          label={t("Веб-страница в PDF…")}
+          shortcut="Ctrl+Shift+U"
+          onClick={() => { close(); dispatch("pdf-web-to-pdf"); }}
         />
         <MenuSep />
         <MenuSectionLabel>{t("Открыть недавние")}</MenuSectionLabel>

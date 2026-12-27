@@ -17,7 +17,7 @@ import {
   RotateCcw, RotateCw, Type, BoxSelect, Pen, Eraser, StickyNote,
   Highlighter, Underline, ClipboardPaste, Copy, Pipette, Sun, Moon,
   Droplets, Square, Trash2, FileOutput, Crop, Printer, FileDown,
-  FileSpreadsheet, FileImage, ImageDown, SunMedium, SlidersHorizontal,
+  FileSpreadsheet, FileImage, ImageDown, SunMedium, SlidersHorizontal, Globe,
   Search, Signature, FileText, Eye, PencilLine, Languages, Keyboard,
   Contrast, CircleSlash, Palette, BookOpen,
 } from "lucide-react";
@@ -73,6 +73,10 @@ export function CommandPalette() {
     return [
       // Файл
       { id: "open", label: t("Открыть PDF или изображение (JPEG / PNG → PDF). Откроется в новой вкладке"), group: t("Файл"), icon: <FolderOpen className="h-4 w-4" />, run: () => dispatch("pdf-open-dialog") },
+      // ROADMAP п. 3: Office-документ → PDF (обработчик в page.tsx, движок LibreOffice/MS Office)
+      { id: "office-import", label: t("Открыть Office-документ… (Word, Excel, PowerPoint → PDF)"), group: t("Файл"), icon: <FileSpreadsheet className="h-4 w-4" />, shortcut: "Ctrl+Alt+O", run: () => dispatch("pdf-office-import") },
+      // ROADMAP п. 6: веб-страница → PDF (скрытое окно Chromium в main-процессе)
+      { id: "web-to-pdf", label: t("Веб-страница в PDF…"), group: t("Файл"), icon: <Globe className="h-4 w-4" />, shortcut: "Ctrl+Shift+U", run: () => dispatch("pdf-web-to-pdf") },
       { id: "append", label: t("Добавить PDF — приклеить в конец текущего документа (Ctrl+Shift+O)"), group: t("Файл"), icon: <FilePlus2 className="h-4 w-4" />, shortcut: "Ctrl+Shift+O", run: () => dispatch("pdf-append") },
       { id: "tab-next", label: `${t("Следующая вкладка")} (Ctrl+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Tab", run: () => void st().cycleTab(1) },
       { id: "tab-prev", label: `${t("Предыдущая вкладка")} (Ctrl+Shift+Tab)`, group: t("Файл"), icon: <FileText className="h-4 w-4" />, shortcut: "Ctrl+Shift+Tab", run: () => void st().cycleTab(-1) },

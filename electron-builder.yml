@@ -1,0 +1,52 @@
+# Конфигурация electron-builder для сборки Windows-версии (п. 8 дорожной карты).
+# Сборка выполняется скриптом build-windows-exe.sh: он разворачивает каталог
+# build/win (статический экспорт Next.js + OCR-сервис + electron-слой) и
+# вызывает electron-builder с этим конфигом, cwd = build/win.
+#
+# Структура пакета повторяет раскладку tar.gz (build-electron.sh):
+#   app/        — статический экспорт (index.html + _next + ocr-service.js)
+#   electron/   — main.js, preload.js, scripts/
+#   package.json — минимальный манифест с "main": "electron/main.js"
+# Поэтому main.js находит ресурсы тем же способом, что и в Linux-пакете.
+
+appId: ru.redos.pdf-editor
+productName: PDF Editor
+asar: false
+npmRebuild: false
+electronLanguages:
+  - ru
+  - en-US
+  - en-GB
+
+directories:
+  # Вывод: build/win → ../../release-win (каталог release-win в корне проекта)
+  output: ../../release-win
+  buildResources: icons
+
+files:
+  - app/**/*
+  - electron/**/*
+  - package.json
+  - requirements-optional.txt
+  - install-engines.sh
+
+win:
+  # PNG 512x512 — electron-builder сам конвертирует в ICO
+  icon: icons/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Редактор PDF
+  artifactName: PDF-Editor-${version}-win-x64-setup.exe
+
+portable:
+  artifactName: PDF-Editor-${version}-win-x64-portable.exe

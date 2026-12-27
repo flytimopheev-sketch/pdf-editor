@@ -18,7 +18,17 @@ import {
   type StickyNote,
   type SearchMatch,
   type FlatSearchItem,
+  type NativeTextRecord,
 } from "@/lib/pdf-store";
+// П.1/п.2 ROADMAP: нативная правка текста — движок + координатные хелперы
+import {
+  extractNativeTextObjects,
+  viewerPointToPdf,
+  pdfRectToViewerRect,
+  viewerDeltaToPdf,
+  type NativeTextObject,
+  type NativeTextColor,
+} from "@/lib/pdf-text-edit";
 import { captureCanvasFragment, pickColorFromCanvas } from "@/lib/pdf-utils";
 import { binarizePixels, applyColorModeToPageCanvas } from "@/lib/color-mode";
 import { sampleEraserBackgroundColor, rectPerimeterPoints } from "@/lib/eraser-bg";
@@ -30,6 +40,15 @@ import { useToast } from "@/hooks/use-toast";
 import { Loader2, CopyPlus, Trash2, ArrowUpToLine, Move, GripVertical, X } from "lucide-react";
 import { t, useLang } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 // v2.1.6 (пдф.txt п.3): новогоднее оформление приветственного экрана
 import { NewYearDecor, useNewYearTheme } from "./newyear-decor";
 
@@ -50,6 +69,71 @@ interface CanvasViewerProps {
  */
 function sanitizePastedText(raw: string): string {
   return raw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, "");
+}
+
+// ── Нативная правка текста (п.1/п.2): модульные хелперы ─────────────
+
+/** Цвет {r,g,b} 0..1 → CSS rgb() для канваса и полей ввода */
+function nativeColorToCss(c: NativeTextColor): string {
+  const ch = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  return `rgb(${ch(c.r)}, ${ch(c.g)}, ${ch(c.b)})`;
+}
+
+/** CSS #rrggbb / rgb() → {r,g,b} 0..1 (для записи цвета правки) */
+function cssToNativeColor(css: string): NativeTextColor | null {
+  const hex = css.trim().match(/^#([0-9a-f]{6})$/i);
+  if (hex) {
+    const n = parseInt(hex[1], 16);
+    return { r: ((n >> 16) & 255) / 255, g: ((n >> 8) & 255) / 255, b: (n & 255) / 255 };
+  }
+  const rgb = css.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+  if (rgb) {
+    return { r: +rgb[1] / 255, g: +rgb[2] / 255, b: +rgb[3] / 255 };
+  }
+  return null;
+}
+
+/**
+ * Блок текстового объекта в координатах PDF (y-вверх): базовая линия ±
+ * запас на выносные элементы (ascender/descender ~0.3 кегля).
+ */
+function nativeObjectPdfBox(obj: NativeTextObject): { x: number; y: number; w: number; h: number } {
+  const pad = Math.max(1, obj.size * 0.1);
+  return {
+    x: obj.x - pad,
+    y: obj.y - obj.size * 0.3,
+    w: obj.width + 2 * pad,
+    h: obj.size * 1.35,
+  };
+}
+
+/** Расстояние от точки до прямоугольника (0 — внутри) */
+function pointRectDistance(px: number, py: number, r: { x: number; y: number; w: number; h: number }): number {
+  const dx = Math.max(r.x - px, 0, px - (r.x + r.w));
+  const dy = Math.max(r.y - py, 0, py - (r.y + r.h));
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+/**
+ * Ближайший текстовый объект к точке PDF (в пределах threshold) —
+ * для клика инструментом «Правка текста (нативно)».
+ */
+function nearestNativeObject(
+  objects: NativeTextObject[],
+  px: number,
+  py: number,
+  threshold: number,
+): NativeTextObject | null {
+  let best: NativeTextObject | null = null;
+  let bestDist = Infinity;
+  for (const obj of objects) {
+    const d = pointRectDistance(px, py, nativeObjectPdfBox(obj));
+    if (d < bestDist) {
+      bestDist = d;
+      best = obj;
+    }
+  }
+  return bestDist <= threshold ? best : null;
 }
 
 /**
@@ -247,6 +331,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     selectedFragment: usePdfEditorStore((s) => s.selectedFragment),
     fileName: usePdfEditorStore((s) => s.fileName),
     secondaryFileName: usePdfEditorStore((s) => s.secondaryFileName),
+    // П.1/п.2 ROADMAP: байты документа и отложенные нативные правки текста
+    pdfFile: usePdfEditorStore((s) => s.pdfFile),
+    nativeTextEdits: usePdfEditorStore((s) => s.nativeTextEdits),
     // Действия zustand стабильны — перерисовки не вызывают
     pushHistory: usePdfEditorStore((s) => s.pushHistory),
     addPlacedFragment: usePdfEditorStore((s) => s.addPlacedFragment),
@@ -281,6 +368,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  // П.1/п.2: базовый поворот страницы (/Rotate метаданные) и размеры MediaBox —
+  // заполняются при рендере страницы; нужны для перевода doc↔PDF координат
+  const baseRotationRef = useRef(0);
+  const mediaDimsRef = useRef({ pw: 0, ph: 0 });
 
   // Lazy history push for drag-like interactions:
   // the "layer" is pushed once on the first actual move, further moves are silent
@@ -323,6 +414,30 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   // v2.1.4 (FIX 2): выбранная текстовая аннотация — стрелки клавиатуры
   // двигают её (1 pt, Shift+стрелки — 10 pt), как у выделенного фрагмента
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+
+  // ── Нативная правка текста (п.1/п.2 ROADMAP) ──
+  // Кэш извлечённых объектов: ключ "docVersion:page" — сам инвалидируется
+  // при смене документа/байтов (docVersion растёт на каждое обновление).
+  const nativeTextCacheRef = useRef<Map<string, NativeTextObject[]>>(new Map());
+  const [nativeObjects, setNativeObjects] = useState<NativeTextObject[]>([]);
+  // Выбранный объект (рамка-выделение) и черновик правки (диалог)
+  const [nativeSelected, setNativeSelected] = useState<NativeTextObject | null>(null);
+  const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
+  const [nativeDraftText, setNativeDraftText] = useState("");
+  const [nativeDraftSize, setNativeDraftSize] = useState("12");
+  const [nativeDraftColor, setNativeDraftColor] = useState("#000000");
+  // Накопленное смещение выбранного объекта (PDF units, y-вверх).
+  // Живёт как pending до «Применить»; «Отмена» сбрасывает.
+  const [nativePending, setNativePending] = useState({ dx: 0, dy: 0 });
+  // Живое перетаскивание выделенного объекта (старт в пикселях канваса).
+  // moved — курсор реально сдвинулся (иначе клик переоткрывает диалог).
+  const [nativeDragging, setNativeDragging] = useState<{
+    startX: number;
+    startY: number;
+    baseDx: number;
+    baseDy: number;
+    moved: boolean;
+  } | null>(null);
   const [capturing, setCapturing] = useState(false);
 
   // Drop-zone (empty state, primary only): PDF или изображения можно перетащить
@@ -499,6 +614,219 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
   const rotation = ((pageRotations[currentPage] || 0) % 360 + 360) % 360;
   const scale = zoom * 1.5;
 
+  // ── Нативная правка текста (п.1/п.2) ──
+  // Эффективный поворот страницы (метаданные /Rotate + пользовательский) и
+  // размеры MediaBox — параметры координатных хелперов движка.
+  // До первого рендера MediaBox выводится из pageDims (вьюпорт, повернутый).
+  const effRotation = (((baseRotationRef.current + rotation) % 360) + 360) % 360;
+  const mediaDims = useMemo(() => {
+    if (mediaDimsRef.current.pw > 0 && mediaDimsRef.current.ph > 0) {
+      return { pw: mediaDimsRef.current.pw, ph: mediaDimsRef.current.ph };
+    }
+    // pageDims — размеры вьюпорта: при 90°/270° ширина/высота поменялись местами
+    if (rotation % 180 === 0) return { pw: pageDims.width, ph: pageDims.height };
+    return { pw: pageDims.height, ph: pageDims.width };
+    // mediaDimsRef — ref: читается безопасно, обновляется синхронно с рендером
+  }, [pageDims.width, pageDims.height, rotation, docVersion, currentPage]);
+
+  /**
+   * Свести накопленные нативные правки этой страницы (как mergeEdits движка):
+   * смещения суммируются, текст/кегль/цвет — последнее значение.
+   * Учитываются только правки, привязанные к текущим байтам документа.
+   */
+  const nativeMergedEdits = useMemo(() => {
+    const map = new Map<number, {
+      kind: "replace" | "move" | "delete";
+      newText?: string;
+      size?: number;
+      colorRGB?: NativeTextColor;
+      dx: number;
+      dy: number;
+    }>();
+    for (const r of store.nativeTextEdits) {
+      if (r.pdfFileRef !== store.pdfFile || r.page !== currentPage) continue;
+      let m = map.get(r.opIndex);
+      if (!m) {
+        m = { kind: "move", dx: 0, dy: 0 };
+        map.set(r.opIndex, m);
+      }
+      m.dx += r.dx || 0;
+      m.dy += r.dy || 0;
+      if (r.newText !== undefined) m.newText = r.newText;
+      if (r.size !== undefined && r.size > 0) m.size = r.size;
+      if (r.colorRGB) m.colorRGB = r.colorRGB;
+      if (r.kind === "delete") {
+        m.kind = "delete";
+        m.newText = undefined;
+        m.size = undefined;
+        m.colorRGB = undefined;
+      } else {
+        m.kind = m.newText !== undefined || m.size !== undefined || m.colorRGB !== undefined
+          ? "replace"
+          : "move";
+      }
+    }
+    return map;
+  }, [store.nativeTextEdits, store.pdfFile, currentPage]);
+
+  /** Открыть диалог правки для выбранного объекта (предзаполнение черновика) */
+  const openNativeDialog = (obj: NativeTextObject) => {
+    const applied = nativeMergedEdits.get(obj.opIndex);
+    setNativeSelected(obj);
+    setNativeDraftText(applied?.newText ?? obj.text);
+    setNativeDraftSize(String(Math.round((applied?.size ?? obj.size) * 10) / 10));
+    setNativeDraftColor(nativeColorToCss(applied?.colorRGB ?? obj.colorRGB));
+    setNativePending({ dx: 0, dy: 0 });
+    setNativeDialogOpen(true);
+  };
+
+  /** Закрыть диалог без применения («Отмена») — pending-смещение сбрасывается */
+  const closeNativeDialog = () => {
+    setNativeDialogOpen(false);
+    setNativeSelected(null);
+    setNativePending({ dx: 0, dy: 0 });
+  };
+
+  /** «Применить»: заменить/переместить исходный текст (отложенная правка в store) */
+  const handleNativeApply = () => {
+    const obj = nativeSelected;
+    if (!obj) return;
+    const st = usePdfEditorStore.getState();
+    if (!st.pdfFile) return;
+    const size = parseFloat(nativeDraftSize.replace(",", "."));
+    const colorRGB = cssToNativeColor(nativeDraftColor);
+    const textChanged = nativeDraftText !== obj.text;
+    const sizeChanged = Number.isFinite(size) && size > 0 && Math.abs(size - obj.size) > 0.25;
+    const colorChanged =
+      !!colorRGB &&
+      (Math.abs(colorRGB.r - obj.colorRGB.r) > 0.02 ||
+        Math.abs(colorRGB.g - obj.colorRGB.g) > 0.02 ||
+        Math.abs(colorRGB.b - obj.colorRGB.b) > 0.02);
+    const offset = Math.abs(nativePending.dx) > 0.01 || Math.abs(nativePending.dy) > 0.01;
+    if (!textChanged && !sizeChanged && !colorChanged && !offset) {
+      // Нечего менять
+      closeNativeDialog();
+      return;
+    }
+    const baseRecord = {
+      id: `nte-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      page: obj.page,
+      opIndex: obj.opIndex,
+      dx: nativePending.dx,
+      dy: nativePending.dy,
+      baseFontName: obj.baseFontName,
+      originalText: obj.text,
+      originalSize: obj.size,
+      originalColor: { ...obj.colorRGB },
+      source: "primary" as const,
+      docVersion: st.docVersion,
+      pdfFileRef: st.pdfFile,
+    };
+    if (textChanged && nativeDraftText.length === 0) {
+      // Пустой новый текст = удалить исходный объект целиком
+      st.addNativeTextEdit({ ...baseRecord, kind: "delete" });
+      toast({ title: t("Текст удалён из документа (нативно)") });
+      setNativeDialogOpen(false);
+      setNativeSelected(null);
+      setNativePending({ dx: 0, dy: 0 });
+      return;
+    }
+    const record: NativeTextRecord = {
+      ...baseRecord,
+      kind: textChanged || sizeChanged || colorChanged ? "replace" : "move",
+      ...(textChanged ? { newText: nativeDraftText } : {}),
+      ...(sizeChanged ? { size } : {}),
+      ...(colorChanged && colorRGB ? { colorRGB } : {}),
+    };
+    st.addNativeTextEdit(record);
+    toast({ title: t("Правка применена. Сохраните документ, чтобы вшить её в PDF.") });
+    setNativeDialogOpen(false);
+    setNativePending({ dx: 0, dy: 0 });
+    // Выбор сохраняем — стрелки продолжают двигать объект (коалесинг в один слой)
+  };
+
+  /** «Удалить»: убрать исходный текст из потока (отложенная правка в store) */
+  const handleNativeDelete = () => {
+    const obj = nativeSelected;
+    if (!obj) return;
+    const st = usePdfEditorStore.getState();
+    if (!st.pdfFile) return;
+    st.addNativeTextEdit({
+      id: `nte-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      page: obj.page,
+      opIndex: obj.opIndex,
+      kind: "delete",
+      dx: 0,
+      dy: 0,
+      baseFontName: obj.baseFontName,
+      originalText: obj.text,
+      originalSize: obj.size,
+      originalColor: { ...obj.colorRGB },
+      source: "primary",
+      docVersion: st.docVersion,
+      pdfFileRef: st.pdfFile,
+    });
+    toast({ title: t("Текст удалён из документа (нативно)") });
+    setNativeDialogOpen(false);
+    setNativeSelected(null);
+    setNativePending({ dx: 0, dy: 0 });
+  };
+
+  // ── Извлечение текстовых объектов страницы (п.1) ──
+  // Кэш на (docVersion, страница); извлечение ленивое — только когда
+  // инструмент активен или на странице есть применённые правки (для превью).
+  useEffect(() => {
+    if (source !== "primary" || !store.pdfFile) {
+      setNativeObjects([]);
+      return;
+    }
+    const hasEdits = store.nativeTextEdits.some(
+      (r) => r.pdfFileRef === store.pdfFile && r.page === currentPage,
+    );
+    if (activeTool !== "native-text" && !hasEdits) {
+      setNativeObjects([]);
+      return;
+    }
+    const key = `${docVersion}:${currentPage}`;
+    const cached = nativeTextCacheRef.current.get(key);
+    if (cached) {
+      setNativeObjects(cached);
+      return;
+    }
+    let alive = true;
+    extractNativeTextObjects(store.pdfFile, currentPage)
+      .then((objs) => {
+        if (!alive) return;
+        if (nativeTextCacheRef.current.size > 32) nativeTextCacheRef.current.clear();
+        nativeTextCacheRef.current.set(key, objs);
+        setNativeObjects(objs);
+      })
+      .catch(() => {
+        // движок не бросает исключений, но перестрахуемся
+      });
+    return () => {
+      alive = false;
+    };
+  }, [source, store.pdfFile, store.nativeTextEdits, docVersion, currentPage, activeTool]);
+
+  // Смена страницы/документа сбрасывает выбор и диалог нативной правки
+  useEffect(() => {
+    setNativeSelected(null);
+    setNativeDialogOpen(false);
+    setNativePending({ dx: 0, dy: 0 });
+    setNativeDragging(null);
+  }, [currentPage, source, docVersion]);
+
+  // Уход с инструмента «Правка текста (нативно)» закрывает диалог/выбор
+  useEffect(() => {
+    if (activeTool !== "native-text") {
+      setNativeDialogOpen(false);
+      setNativeSelected(null);
+      setNativePending({ dx: 0, dy: 0 });
+      setNativeDragging(null);
+    }
+  }, [activeTool]);
+
   const currentAdjustment =
     source === "primary" ? pageAdjustments[currentPage] || null : null;
   // v2.1.0: режим цвета страницы (оттенки серого / чёрно-белое) — как CSS-фильтр.
@@ -568,6 +896,17 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       // Учитываем /Rotate метаданные страницы: итог = метаданные + пользовательский
       const baseRotation = ((page.rotate || 0) % 360 + 360) % 360;
       const totalRotation = ((baseRotation + rotation) % 360 + 360) % 360;
+      // П.1/п.2: базовый поворот и MediaBox страницы — для перевода
+      // doc↔PDF координат в нативной правке текста (page.view = видимая область)
+      baseRotationRef.current = baseRotation;
+      try {
+        const view = (page as { view?: number[] }).view;
+        if (view && view.length === 4) {
+          mediaDimsRef.current = { pw: view[2] - view[0], ph: view[3] - view[1] };
+        }
+      } catch {
+        // не критично — останутся прежние/нулевые размеры (лучше fallback ниже)
+      }
       // v2.1.5 (пдф.txt п.1): произвольный угол (тонкий поворот ±1°) больше не
       // роняет pdf.js («Invalid rotation») — рендер идёт через page-render.ts:
       // база кратна 90° + канвас-доворот на остаток.
@@ -931,6 +1270,100 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       ctx.restore();
     }
 
+    // ── Нативная правка текста (п.1/п.2): превью будущих изменений ──
+    // WYSIWYG к сохранению: оригинальный текст закрывается заплаткой цвета
+    // фона (тем же сэмплером, что и при сохранении), новый текст рисуется
+    // с тем же кеглем/цветом/смещением шрифтом-заменителем.
+    if (source === "primary" && nativeObjects.length > 0) {
+      const applied = nativeMergedEdits;
+      const { pw: mdw, ph: mdh } = mediaDims;
+      for (const obj of nativeObjects) {
+        const isSel = nativeSelected?.opIndex === obj.opIndex && nativeSelected.page === obj.page;
+        // Эффективное будущее состояние объекта: pending (диалог открыт)
+        // приоритетнее уже применённых правок
+        let kind: "replace" | "move" | "delete" | null = null;
+        let text = obj.text;
+        let size = obj.size;
+        let color = obj.colorRGB;
+        let dx = 0;
+        let dy = 0;
+        if (isSel) {
+          const draftSize = parseFloat(nativeDraftSize.replace(",", "."));
+          const draftColor = cssToNativeColor(nativeDraftColor);
+          text = nativeDraftText;
+          size = Number.isFinite(draftSize) && draftSize > 0 ? draftSize : obj.size;
+          color = draftColor ?? obj.colorRGB;
+          dx = nativePending.dx;
+          dy = nativePending.dy;
+          const textChanged = nativeDraftText !== obj.text;
+          const sizeChanged = Number.isFinite(draftSize) && draftSize > 0 && Math.abs(draftSize - obj.size) > 0.25;
+          const colorChanged = draftColor !== null &&
+            (Math.abs(draftColor.r - obj.colorRGB.r) > 0.02 ||
+              Math.abs(draftColor.g - obj.colorRGB.g) > 0.02 ||
+              Math.abs(draftColor.b - obj.colorRGB.b) > 0.02);
+          const offset = Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01;
+          if (textChanged || sizeChanged || colorChanged) kind = "replace";
+          else if (offset) kind = "move";
+        } else {
+          const edit = applied.get(obj.opIndex);
+          if (edit) {
+            kind = edit.kind;
+            text = edit.newText ?? obj.text;
+            size = edit.size ?? obj.size;
+            color = edit.colorRGB ?? obj.colorRGB;
+            dx = edit.dx;
+            dy = edit.dy;
+          }
+        }
+
+        // 1) Заплатка фона поверх исходного текста (его уберёт пересборка потока
+        //    или закроет оверлей при сохранении — превью повторяет результат)
+        if (kind) {
+          const coverPdf = nativeObjectPdfBox(obj);
+          const coverView = pdfRectToViewerRect(coverPdf.x, coverPdf.y, coverPdf.w, coverPdf.h, effRotation, mdw, mdh);
+          try {
+            const radiusPx = Math.max(8 * scale, 12);
+            const bgColor = sampleBackgroundColor(
+              canvasRef.current,
+              `nt|${obj.id}|${source}|${currentPage}|${Math.round(scale * 100)}`,
+              // rectPerimeterPoints ждёт {width/height} — адаптируем наш {w/h}
+              rectPerimeterPoints({ x: coverView.x, y: coverView.y, width: coverView.w, height: coverView.h }),
+              radiusPx,
+              scale,
+            );
+            ctx.save();
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(coverView.x * scale, coverView.y * scale, coverView.w * scale, coverView.h * scale);
+            ctx.restore();
+          } catch {}
+        }
+
+        // 2) Новый текст (для replace/move) — на базовой линии со смещением
+        if (kind && kind !== "delete" && text.length > 0) {
+          const baseView = pdfRectToViewerRect(obj.x + dx, obj.y + dy, 0, 0, effRotation, mdw, mdh);
+          ctx.save();
+          // Шрифт-заменитель: имя встроенной гарнитуры как подсказка семейства
+          ctx.font = `${size * scale}px "${obj.baseFontName}", sans-serif`;
+          ctx.fillStyle = nativeColorToCss(color);
+          ctx.textBaseline = "alphabetic";
+          ctx.fillText(text, baseView.x * scale, baseView.y * scale);
+          ctx.restore();
+        }
+
+        // 3) Рамка выделения — вокруг ЭФФЕКТИВНОГО блока (с учётом смещения)
+        if (isSel) {
+          const boxPdf = nativeObjectPdfBox(obj);
+          const selView = pdfRectToViewerRect(boxPdf.x + dx, boxPdf.y + dy, boxPdf.w, boxPdf.h, effRotation, mdw, mdh);
+          ctx.save();
+          ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = nativeDragging ? "#f59e0b" : "#8b5cf6";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(selView.x * scale, selView.y * scale, selView.w * scale, selView.h * scale);
+          ctx.restore();
+        }
+      }
+    }
+
     // --- Placed fragments ---
     const frags = store.placedFragments.filter(
       (f) => f.source === source && f.pageIndex === currentPage
@@ -1112,6 +1545,15 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     store.flatSearchItems,
     store.searchCurrentMatchIndex,
     store.selectedFragment, // v2.1.2 (пдф.txt п.5): перерисовка «муравьёв» захваченного фрагмента
+    nativeObjects, // п.1/п.2: превью нативных правок текста
+    nativeSelected,
+    nativePending,
+    nativeDraftText,
+    nativeDraftSize,
+    nativeDraftColor,
+    nativeDragging,
+    effRotation,
+    mediaDims,
     selectionRect,
     draggingFragment,
     draggingText, // v2.1.3: пунктирная рамка перетаскиваемого текста
@@ -1600,6 +2042,38 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
       setTextPosition({ x: docX, y: docY });
       setTextInput("");
       setEditingAnnotation(null);
+    } else if (activeTool === "native-text") {
+      // П.1/п.2 ROADMAP: клик → ближайший ИСХОДНЫЙ текстовый объект страницы.
+      // Клик по уже выбранному — начало перетаскивания (pending-смещение
+      // применяется по кнопке «Применить» или стрелками после закрытия).
+      if (source === "primary" && store.pdfFile && nativeObjects.length > 0) {
+        const pdfPt = viewerPointToPdf(docX, docY, effRotation, mediaDims.pw, mediaDims.ph);
+        const threshold = Math.max(12 / scale, 4);
+        const hit = nearestNativeObject(nativeObjects, pdfPt.x, pdfPt.y, threshold);
+        if (hit) {
+          if (
+            nativeSelected &&
+            nativeSelected.opIndex === hit.opIndex &&
+            nativeSelected.page === hit.page
+          ) {
+            // Тот же объект — тянем (база = текущий pending)
+            setNativeDragging({
+              startX: coords.x,
+              startY: coords.y,
+              baseDx: nativePending.dx,
+              baseDy: nativePending.dy,
+              moved: false,
+            });
+          } else {
+            openNativeDialog(hit);
+          }
+          e.preventDefault();
+          return;
+        }
+        // Клик мимо текста — снять выбор и закрыть диалог без применения
+        closeNativeDialog();
+        return;
+      }
     } else if (activeTool === "eyedropper") {
       const canvas = canvasRef.current;
       if (canvas) {
@@ -1693,6 +2167,22 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         x: docX - stickyDragState.offsetX,
         y: docY - stickyDragState.offsetY,
       }, { silent: true });
+      return;
+    }
+
+    // П.1/п.2: перетаскивание выделенного текстового объекта (pending
+    // до «Применить»); диалог не модальный — канвас остаётся интерактивным
+    if (nativeDragging) {
+      const ndx = coords.x - nativeDragging.startX;
+      const ndy = coords.y - nativeDragging.startY;
+      if (!nativeDragging.moved && Math.sqrt(ndx * ndx + ndy * ndy) > 3) {
+        setNativeDragging((prev) => (prev ? { ...prev, moved: true } : prev));
+      }
+      const { dx, dy } = viewerDeltaToPdf(ndx / scale, ndy / scale, effRotation);
+      setNativePending({
+        dx: nativeDragging.baseDx + dx,
+        dy: nativeDragging.baseDy + dy,
+      });
       return;
     }
 
@@ -1824,6 +2314,17 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     // Sticky drag finished
     if (stickyDragState) {
       setStickyDragState(null);
+      return;
+    }
+
+    // П.1/п.2: конец перетаскивания нативного текстового объекта.
+    // Клик без движения переоткрывает диалог правки (если он был закрыт).
+    if (nativeDragging) {
+      const wasMoved = nativeDragging.moved;
+      setNativeDragging(null);
+      if (!wasMoved && nativeSelected && !nativeDialogOpen) {
+        openNativeDialog(nativeSelected);
+      }
       return;
     }
 
@@ -2077,6 +2578,10 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         setTextInput("");
         setEditingAnnotation(null);
         setSelectedTextId(null); // v2.1.4 (FIX 2): Escape снимает выбор текста
+        setNativeSelected(null); // п.1/п.2: Escape снимает выбор нативной правки
+        setNativeDialogOpen(false);
+        setNativePending({ dx: 0, dy: 0 });
+        setNativeDragging(null);
         setSelectionRect(null);
         setDraggingFragment(null);
         setDraggingText(null);
@@ -2267,6 +2772,45 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
         }
       }
 
+      // П.1/п.2: стрелки двигают выделенный нативный текстовый объект
+      // (1 pt, Shift+стрелки — 5 pt). Пока открыт диалог правки — не
+      // вмешиваемся: там свои pending-смещения, применяются по кнопке.
+      if (
+        nativeSelected &&
+        !nativeDialogOpen &&
+        !isInput &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !viewMode &&
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : 1;
+        const dxV = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+        const dyV = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+        const { dx, dy } = viewerDeltaToPdf(dxV, dyV, effRotation);
+        const st2 = usePdfEditorStore.getState();
+        if (st2.pdfFile) {
+          // Коалесинг: удержание стрелки сливается в один слой отмены
+          st2.addNativeTextEdit({
+            id: `nte-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            page: nativeSelected.page,
+            opIndex: nativeSelected.opIndex,
+            kind: "move",
+            dx,
+            dy,
+            baseFontName: nativeSelected.baseFontName,
+            originalText: nativeSelected.text,
+            originalSize: nativeSelected.size,
+            originalColor: { ...nativeSelected.colorRGB },
+            source: "primary",
+            docVersion: st2.docVersion,
+            pdfFileRef: st2.pdfFile,
+          }, { key: `native-move-${nativeSelected.id}` });
+        }
+        return;
+      }
+
       if (isInput) return;
 
       // П.29: в режиме «Просмотр» доступны только зум-клавиши
@@ -2366,6 +2910,9 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     draggingFragment,
     selectedPlacedId,
     selectedTextId, // v2.1.4 (FIX 2): стрелки двигают выбранный текст
+    nativeSelected, // п.1/п.2: стрелки двигают выделенный нативный текст
+    nativeDialogOpen, // п.1/п.2: пока диалог открыт — стрелки не двигают
+    effRotation, // п.1/п.2: перевод дельты стрелок в координаты PDF
     textPosition, // v2.1.4 (FIX 2): попап открыт — стрелки не двигают текст
     editingStickyId,
     currentPage,
@@ -2388,10 +2935,12 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     if (isMarkDrawing) return "crosshair";
     if (draggingFragment) return "grabbing";
     if (draggingText) return "grabbing";
+    if (nativeDragging) return "grabbing";
     if (stickyDragState) return "grabbing";
     if (selectedPlacedId && !activeTool) return "default";
     switch (activeTool) {
       case "text":
+      case "native-text":
         return "text";
       case "eyedropper":
         return "crosshair";
@@ -2450,6 +2999,8 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
     switch (activeTool) {
       case "text":
         return t("📝 Текст — клик для вставки; клик по готовому тексту — редактирование, перетаскивание — перемещение");
+      case "native-text":
+        return t("🎯 Правка текста — кликните по исходному тексту в документе");
       case "eyedropper":
         return t("💧 Пипетка — кликните для выбора цвета");
       case "crop":
@@ -2844,6 +3395,101 @@ export function CanvasViewer({ source }: CanvasViewerProps) {
               </div>
             </div>
           )}
+
+          {/* П.1/п.2 ROADMAP: диалог нативной правки текста. НЕ модальный
+              (modal=false) — канвас остаётся интерактивным: объект можно
+              тащить мышью (pending до «Применить»), рамка и превью видны. */}
+          <Dialog
+            open={nativeDialogOpen && !!nativeSelected}
+            modal={false}
+            onOpenChange={(open) => {
+              if (!open) closeNativeDialog();
+            }}
+          >
+            <DialogContent className="max-w-md" showCloseButton={false}>
+              <DialogHeader>
+                <DialogTitle className="text-base">{t("Нативная правка текста")}</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3">
+                {nativeSelected && (
+                  <div className="text-[11px] leading-snug text-slate-500">
+                    <span className="block truncate">
+                      {t("Исходный текст")}: «{nativeSelected.text}»
+                    </span>
+                    <span>
+                      {t("Шрифт")}: {nativeSelected.baseFontName}
+                      {nativeSelected.isCid ? " · CID" : ""}
+                    </span>
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <Label htmlFor="native-text-input">{t("Новый текст")}</Label>
+                  <textarea
+                    id="native-text-input"
+                    value={nativeDraftText}
+                    onChange={(e) => setNativeDraftText(e.target.value)}
+                    onPaste={(e) => {
+                      const el = e.currentTarget;
+                      const raw = e.clipboardData.getData("text/plain");
+                      const clean = sanitizePastedText(raw);
+                      if (clean !== raw) {
+                        e.preventDefault();
+                        const start = el.selectionStart ?? el.value.length;
+                        const end = el.selectionEnd ?? el.value.length;
+                        el.setRangeText(clean, start, end, "end");
+                        setNativeDraftText(el.value);
+                      }
+                    }}
+                    rows={3}
+                    autoFocus
+                    className="w-full rounded-md border border-slate-200 bg-transparent px-2.5 py-1.5 text-sm outline-none focus:ring-1 focus:ring-emerald-400 dark:border-zinc-700"
+                  />
+                </div>
+                <div className="flex items-end gap-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="native-text-size">{t("Кегль")}</Label>
+                    <Input
+                      id="native-text-size"
+                      type="number"
+                      min={1}
+                      step={0.5}
+                      value={nativeDraftSize}
+                      onChange={(e) => setNativeDraftSize(e.target.value)}
+                      className="w-24"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="native-text-color">{t("Цвет")}</Label>
+                    <input
+                      id="native-text-color"
+                      type="color"
+                      value={nativeDraftColor}
+                      onChange={(e) => setNativeDraftColor(e.target.value)}
+                      className="h-9 w-14 cursor-pointer rounded-md border border-slate-200 bg-transparent p-1 dark:border-zinc-700"
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  {t("Двигайте мышью или стрелками — правка применится по кнопке")}
+                </p>
+              </div>
+              <DialogFooter className="gap-2">
+                <Button variant="outline" size="sm" onClick={closeNativeDialog}>
+                  {t("Отмена")}
+                </Button>
+                <Button variant="destructive" size="sm" onClick={handleNativeDelete}>
+                  {t("Удалить")}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleNativeApply}
+                  className="bg-emerald-500 hover:bg-emerald-600"
+                >
+                  {t("Применить")}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           {/* Sticky note HTML overlays — v2.1.4 (FIX 3): нейтральная лаконичная
               карточка вместо «мультяшных» пастельных цветов. Вся карточка —

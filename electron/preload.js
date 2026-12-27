@@ -77,4 +77,48 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("open-pdf-file", handler);
     return () => ipcRenderer.removeListener("open-pdf-file", handler);
   },
+
+  // ── Движки обработки (ROADMAP п. 3/5/6) ────────────────────────────
+
+  /**
+   * Статус внешних движков (qpdf, LibreOffice, MS Office, python-модули).
+   * @param {boolean} [force] — true: выполнить проверки заново (сброс кэша)
+   * @returns {Promise<{qpdf,soffice,msWord,msExcel,msPowerPoint,python,pythonPymupdf,pythonPikepdf,pythonRapidocr,platform}>}
+   */
+  enginesStatus: (force) => ipcRenderer.invoke("engines-status", !!force),
+
+  /**
+   * Открыть Office-документ (диалог) и конвертировать в PDF.
+   * @returns {Promise<{ok:boolean, canceled?:boolean, filePath?:string, fileName?:string, bytes?:Uint8Array, error?:string}>}
+   */
+  importOfficeDoc: () => ipcRenderer.invoke("import-office-doc"),
+
+  /**
+   * Конвертировать веб-страницу в PDF (скрытое окно Chromium + printToPDF).
+   * @param {string} url — адрес http/https
+   * @returns {Promise<{ok:boolean, bytes?:Uint8Array, suggestedName?:string, sourceUrl?:string, error?:string}>}
+   */
+  webToPdf: (url) => ipcRenderer.invoke("web-to-pdf", url),
+
+  /**
+   * Оптимизировать PDF внешним движком (qpdf или PyMuPDF).
+   * @param {Uint8Array} bytes — байты документа
+   * @param {"standard"|"max"} [level] — уровень сжатия
+   * @returns {Promise<{ok:boolean, bytes?:Uint8Array, engine?:string, before?:number, after?:number, reason?:string, error?:string}>}
+   */
+  optimizePdfBytes: (bytes, level) => ipcRenderer.invoke("optimize-pdf-bytes", bytes, level),
+
+  /** Меню «Файл → Открыть Office-документ…» (Ctrl+Alt+O): рендерер сам зовёт importOfficeDoc */
+  onMenuOfficeImport: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("menu:office-import", handler);
+    return () => ipcRenderer.removeListener("menu:office-import", handler);
+  },
+
+  /** Меню «Файл → Веб-страница в PDF…» (Ctrl+Shift+U): рендерер сам зовёт webToPdf */
+  onMenuWebToPdf: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("menu:web-to-pdf", handler);
+    return () => ipcRenderer.removeListener("menu:web-to-pdf", handler);
+  },
 });

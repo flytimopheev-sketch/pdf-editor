@@ -24,7 +24,7 @@ import {
   FileSpreadsheet, Signature, ChevronUp, ChevronDown, X,
   FileX2, Download, Upload, Layers, SearchX, Loader2,
   Sun, Moon, Droplets, FilePlus2, Strikethrough,
-  Scan, Maximize,
+  Scan, Maximize, FilePenLine,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -1801,6 +1801,19 @@ export function Toolbar() {
               colorGroup="tool"
               active={activeTool === 'text'}
               onClick={() => setActiveToolSafe('text')}
+              disabled={editLocked || !pdfFile}
+            />
+          )}
+          {/* П.1/п.2 ROADMAP: нативная правка ИСХОДНОГО текста PDF —
+              замена/перемещение/удаление с пересборкой content stream.
+              Кнопка всегда видима (cfg по умолчанию true для новых id). */}
+          {cfg('native-text') && (
+            <ToolButton
+              icon={<FilePenLine className="w-5 h-5" strokeWidth={ICON_STROKE} />}
+              label={t('Правка текста (нативно)')}
+              colorGroup="tool"
+              active={activeTool === 'native-text'}
+              onClick={() => setActiveToolSafe('native-text')}
               disabled={editLocked || !pdfFile}
             />
           )}

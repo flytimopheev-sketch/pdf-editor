@@ -40,6 +40,10 @@ export function ShortcutsDialog() {
       { key: "Ctrl + K", label: t("Палитра команд") },
       { key: "Ctrl + O", label: t("Открыть PDF или изображение (JPEG / PNG → PDF). Несколько PDF — откроются вместе") },
       { key: "Ctrl + Shift + O", label: t("Добавить PDF — приклеить в конец текущего документа (Ctrl+Shift+O)") },
+      // ROADMAP п. 3: Office-документ → PDF (нативное меню Electron, Ctrl+Alt+O)
+      { key: "Ctrl + Alt + O", label: t("Открыть Office-документ (Word / Excel / PowerPoint / ODF → PDF)") },
+      // ROADMAP п. 6: веб-страница → PDF (нативное меню Electron, Ctrl+Shift+U)
+      { key: "Ctrl + Shift + U", label: t("Веб-страница в PDF (сохранение текста и макета)") },
       { key: "Ctrl + S", label: t("Сохранить — вшить все слои в PDF (Ctrl+S)") },
       { key: "Ctrl + W", label: t("Закрыть документ — очистить окно, чтобы открыть другой файл (Ctrl+W)") },
       { key: "Ctrl + F", label: t("Поиск по документу (Ctrl+F)") },

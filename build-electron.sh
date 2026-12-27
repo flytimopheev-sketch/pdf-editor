@@ -96,6 +96,17 @@ find "$PACKAGE_DIR/app" -name "*.map" -type f -delete 2>/dev/null || true
 cp "$PROJECT_DIR/electron/main.js" "$PACKAGE_DIR/electron/main.js"
 cp "$PROJECT_DIR/electron/preload.js" "$PACKAGE_DIR/electron/preload.js"
 
+# ── Скрипты движков (п. 5 дорожной карты) ───────────────────────────
+# PyMuPDF-скрипт оптимизации для electron/engines.js — копируется в пакет,
+# иначе PyMuPDF-фолбэк сжатия молча отключается.
+if [ -d "$PROJECT_DIR/electron/scripts" ]; then
+  mkdir -p "$PACKAGE_DIR/electron/scripts"
+  cp "$PROJECT_DIR/electron/scripts/"*.py "$PACKAGE_DIR/electron/scripts/" 2>/dev/null || true
+fi
+# Опциональные python-движки: зависимости + установщик (документация в пакете)
+cp "$PROJECT_DIR/requirements-optional.txt" "$PACKAGE_DIR/" 2>/dev/null || true
+cp "$PROJECT_DIR/install-engines.sh" "$PACKAGE_DIR/" 2>/dev/null || true
+
 # Copy Electron binary
 ELECTRON_DIR="$PROJECT_DIR/node_modules/electron/dist"
 if [ ! -f "$ELECTRON_DIR/electron" ]; then

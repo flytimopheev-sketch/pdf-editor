@@ -194,6 +194,31 @@ const EN: Record<string, string> = {
   "Ещё инструменты": "More tools",
   "Команды (Ctrl+K)": "Commands (Ctrl+K)",
 
+  // ── Нативное редактирование текста (п.1/п.2 ROADMAP) ──
+  "Правка текста (нативно)": "Edit text (native)",
+  "Правка текста (нативно) — клик по исходному тексту: замена, перемещение, удаление с пересборкой PDF":
+    "Native text edit — click original text: replace, move, delete with PDF rebuilding",
+  "🎯 Правка текста — кликните по исходному тексту в документе":
+    "🎯 Edit text — click the original text in the document",
+  "Нативная правка текста": "Native text edit",
+  "Исходный текст": "Original text",
+  "Шрифт": "Font",
+  "Кегль": "Font size",
+  "Цвет": "Color",
+  "Текст": "Text",
+  "Новый текст": "New text",
+  "Перемещение текста (нативно)": "Move text (native)",
+  "Удаление текста (нативно)": "Delete text (native)",
+  "Правка применена к исходному тексту — результат виден после сохранения":
+    "Edit applied to the original text — visible after saving",
+  "Правка применена. Сохраните документ, чтобы вшить её в PDF.":
+    "Edit applied. Save the document to bake it into the PDF.",
+  "Текст удалён из документа (нативно)": "Text deleted from the document (natively)",
+  "Не найдено текстовых объектов на этой странице":
+    "No text objects found on this page",
+  "Двигайте мышью или стрелками — правка применится по кнопке":
+    "Drag with the mouse or use arrow keys — the edit applies on the button",
+
   // ── Слои (история) ──
   "Слои изменений (история)": "Change layers (history)",
   "Слои изменений": "Change layers",
@@ -601,6 +626,30 @@ const EN: Record<string, string> = {
   "Шаблон подписи добавлен из изображения": "Signature template added from an image",
   "Не удалось импортировать изображение": "Could not import the image",
   "Файл не является изображением": "The file is not an image",
+
+  // ── v2.1.8 (ROADMAP п. 3/5/6): Office-импорт, веб-страница в PDF, движки сжатия ──
+  "Открыть Office-документ…": "Open Office document…",
+  "Открыть Office-документ… (Word, Excel, PowerPoint → PDF)":
+    "Open an Office document… (Word, Excel, PowerPoint → PDF)",
+  "Открыть Office-документ (Word / Excel / PowerPoint / ODF → PDF)":
+    "Open an Office document (Word / Excel / PowerPoint / ODF → PDF)",
+  "Преобразование Office-документа…": "Converting an Office document…",
+  "Конвертация выполняется внешним движком и может занять до 3 минут":
+    "Conversion runs in an external engine and can take up to 3 minutes",
+  "Не удалось преобразовать Office-документ": "Could not convert the Office document",
+  "Проверьте, что установлен LibreOffice.": "Make sure LibreOffice is installed.",
+  "Веб-страница в PDF…": "Web page to PDF…",
+  "Веб-страница в PDF": "Web page to PDF",
+  "Веб-страница в PDF (сохранение текста и макета)":
+    "Web page to PDF (text and layout preserved)",
+  "Страница будет преобразована в PDF с сохранением текста, изображений и макета":
+    "The page will be converted to PDF preserving text, images and layout",
+  "Преобразовать": "Convert",
+  "Преобразование веб-страницы…": "Converting the web page…",
+  "Не удалось преобразовать веб-страницу": "Could not convert the web page",
+  "Проверьте адрес и подключение к интернету.": "Check the address and your internet connection.",
+  "Сжатие усилено внешним движком": "Compression improved by an external engine",
+  "Сжатие: движок {0}, {1} → {2}": "Compression: engine {0}, {1} → {2}",
 };
 
 let currentLang: Lang = "ru";

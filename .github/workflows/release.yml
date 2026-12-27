@@ -70,3 +70,50 @@ jobs:
             release/*.tar.gz
             release/*.rpm
             release/SHA256SUMS.txt
+
+  # П. 8 дорожной карты: exe-версия для Windows — NSIS-установщик + portable,
+  # собирается нативно на windows-latest (без wine), артефакты прикладываются
+  # к тому же релизу вместе с SHA256SUMS-win.txt.
+  build-windows:
+    name: Windows exe (NSIS + portable)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup bun
+        run: npm install -g bun
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck + tests
+        shell: bash
+        run: |
+          bunx tsc --noEmit
+          bun test tests/
+
+      - name: Build Windows exe (NSIS + portable)
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: bash build-windows-exe.sh
+
+      - name: Collect artifacts + SHA256
+        shell: bash
+        run: |
+          ls -la release-win/
+          cd release-win
+          sha256sum *.exe > SHA256SUMS-win.txt
+          cat SHA256SUMS-win.txt
+
+      - name: Upload Windows artifacts to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Редактор PDF ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          overwrite_files: true
+          files: |
+            release-win/*.exe
+            release-win/SHA256SUMS-win.txt

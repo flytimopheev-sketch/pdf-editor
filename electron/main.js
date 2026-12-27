@@ -1,8 +1,12 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol } = require("electron");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const { spawn } = require("child_process");
 const net_ = require("net");
+
+// Движки обработки PDF (ROADMAP п. 5): qpdf / LibreOffice / MS Office / python
+const { detectEngines } = require("./engines");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -87,6 +91,25 @@ function getFreePort() {
   });
 }
 
+/** Ресурс app/<relPath>: текущая tar.gz-раскладка (APP_DIR/app) плюс запасные
+ *  пути для будущей electron-builder-раскладки (process.resourcesPath).
+ *  Если основной путь существует — поведение ровно прежнее. */
+function resolveAppResource(relPath) {
+  const candidates = [
+    path.join(APP_DIR, "app", relPath),
+    process.resourcesPath ? path.join(process.resourcesPath, "app", relPath) : null,
+    process.resourcesPath
+      ? path.join(process.resourcesPath, "app.asar.unpacked", "app", relPath)
+      : null,
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return candidates[0]; // прежнее поведение: путь по умолчанию, даже если его нет
+}
+
 /** OCR-сервис (распознавание сканов для поиска).
  *  Запускается через ELECTRON_RUN_AS_NODE — отдельный node/bun не нужен.
  *  Слушает только 127.0.0.1 — сервис недоступен из сети.
@@ -96,16 +119,16 @@ function startOcrService() {
   return new Promise((resolve) => {
     if (ocrProcess) return resolve(); // уже запущен (ensure-ocr)
     const nodeExe = process.execPath;
-    const ocrScript = path.join(APP_DIR, "app", "ocr-service.js");
+    const ocrScript = resolveAppResource("ocr-service.js");
     try {
       ocrProcess = spawn(nodeExe, [ocrScript], {
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
           OCR_PORT: String(OCR_PORT),
-          OCR_LANG_DIR: path.join(APP_DIR, "app", "ocr-data"),
+          OCR_LANG_DIR: path.join(path.dirname(ocrScript), "ocr-data"),
         },
-        cwd: path.join(APP_DIR, "app"),
+        cwd: path.dirname(ocrScript),
         stdio: "inherit",
       });
       ocrProcess.on("error", (err) =>
@@ -559,6 +582,603 @@ ipcMain.handle("consume-pending-file", () => {
   }
 });
 
+// ── Движки обработки (ROADMAP п. 3/5/6) ─────────────────────────────
+// Статус движков → UI (окно «Движки», условия для функций).
+ipcMain.handle("engines-status", async (_event, force) => {
+  return detectEngines(!!force);
+});
+
+// ── ROADMAP п. 3: импорт Office-документов → PDF ─────────────────────
+// Word/Excel/PowerPoint — через установленное MS Office (COM, только Windows),
+// всё остальное и все платформы — через LibreOffice (soffice --headless).
+
+const OFFICE_TIMEOUT_MS = 180_000; // 3 минуты на конвертацию одного документа
+
+const OFFICE_DIALOG_FILTERS = [
+  {
+    name: "Все поддерживаемые документы",
+    extensions: ["doc", "docx", "docm", "rtf", "xls", "xlsx", "xlsm", "csv", "ppt", "pptx", "pptm", "odt", "ods", "odp"],
+  },
+  { name: "Документы Word", extensions: ["doc", "docx", "docm", "rtf"] },
+  { name: "Таблицы Excel", extensions: ["xls", "xlsx", "xlsm", "csv"] },
+  { name: "Презентации PowerPoint", extensions: ["ppt", "pptx", "pptm"] },
+  { name: "OpenDocument (ODT/ODS/ODP)", extensions: ["odt", "ods", "odp"] },
+];
+
+// Расширение → тип документа (выбор COM-приложения MS Office; odf — только LibreOffice)
+const OFFICE_EXT_KIND = {
+  doc: "word", docx: "word", docm: "word", rtf: "word",
+  xls: "excel", xlsx: "excel", xlsm: "excel", csv: "excel",
+  ppt: "powerpoint", pptx: "powerpoint", pptm: "powerpoint",
+  odt: "odf", ods: "odf", odp: "odf",
+};
+
+const OFFICE_KIND_LABEL = {
+  word: "Word", excel: "Excel", powerpoint: "PowerPoint", odf: "OpenDocument",
+};
+
+/** Последняя содержательная строка stderr (для сообщений об ошибках) */
+function tailLine(stderr) {
+  const lines = String(stderr || "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const last = lines[lines.length - 1] || "";
+  return last.length > 300 ? last.slice(0, 300) + "…" : last;
+}
+
+/** Файл существует и не пустой */
+function fileExistsAndNotEmpty(p) {
+  try {
+    return fs.existsSync(p) && fs.statSync(p).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Запуск внешней утилиты с таймаутом и сбором stderr.
+ * Ничего не бросает — результат { ok, code, stderr, timedOut, spawnError }.
+ * По таймауту процесс убивается (на Windows — вместе с деревом потомков:
+ * COM-приложения Office выживают после kill родительского powershell).
+ */
+function runTool(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (err) {
+      resolve({ ok: false, code: -1, stderr: String((err && err.message) || err), timedOut: false, spawnError: true });
+      return;
+    }
+    let stderr = "";
+    let done = false;
+    let timer = null;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      if (process.platform === "win32" && child.pid) {
+        try {
+          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+        } catch {}
+      }
+      finish({ ok: false, code: -2, stderr, timedOut: true, spawnError: false });
+    }, timeoutMs);
+    child.stderr?.on("data", (chunk) => {
+      stderr += chunk;
+      if (stderr.length > 8000) stderr = stderr.slice(-8000);
+    });
+    child.on("error", (err) => finish({ ok: false, code: -1, stderr: stderr + "\n" + ((err && err.message) || String(err)), timedOut: false, spawnError: true }));
+    child.on("close", (code) => finish({ ok: code === 0, code: code ?? -1, stderr, timedOut: false, spawnError: false }));
+  });
+}
+
+/** Строка PowerShell в одинарных кавычках (внутренние кавычки удваиваются) */
+function psQuote(p) {
+  return "'" + String(p).replace(/'/g, "''") + "'";
+}
+
+/**
+ * PowerShell-скрипт конвертации через COM родственного приложения MS Office.
+ * wdFormatPDF=17 (Word SaveAs2), xlTypePDF=0 (Excel ExportAsFixedFormat),
+ * ppSaveAsPDF=32 (PowerPoint SaveAs). Quit() выполняется в finally —
+ * приложение Office не остаётся висеть после ошибки.
+ */
+function buildOfficeComScript(kind, inputPath, outPath) {
+  if (kind === "word") {
+    return [
+      "$ErrorActionPreference = 'Stop'",
+      "$app = New-Object -ComObject Word.Application",
+      "$doc = $null",
+      "try {",
+      "  $app.Visible = $false",
+      "  $app.DisplayAlerts = 0",
+      `  $doc = $app.Documents.Open(${psQuote(inputPath)}, $false, $true)`,
+      `  $doc.SaveAs2(${psQuote(outPath)}, 17)`,
+      "} finally {",
+      "  if ($null -ne $doc) { $doc.Close($false) }",
+      "  $app.Quit()",
+      "  [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null",
+      "}",
+    ].join("\n");
+  }
+  if (kind === "excel") {
+    return [
+      "$ErrorActionPreference = 'Stop'",
+      "$app = New-Object -ComObject Excel.Application",
+      "$wb = $null",
+      "try {",
+      "  $app.Visible = $false",
+      "  $app.DisplayAlerts = $false",
+      `  $wb = $app.Workbooks.Open(${psQuote(inputPath)}, 0, $true)`,
+      `  $wb.ExportAsFixedFormat(0, ${psQuote(outPath)})`,
+      "} finally {",
+      "  if ($null -ne $wb) { $wb.Close($false) }",
+      "  $app.Quit()",
+      "  [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null",
+      "}",
+    ].join("\n");
+  }
+  // powerpoint
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$app = New-Object -ComObject PowerPoint.Application",
+    "$pres = $null",
+    "try {",
+    `  $pres = $app.Presentations.Open(${psQuote(inputPath)}, $true, $false, $false)`,
+    `  $pres.SaveAs(${psQuote(outPath)}, 32)`,
+    "} finally {",
+    "  if ($null -ne $pres) { $pres.Close() }",
+    "  $app.Quit()",
+    "  [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null",
+    "}",
+  ].join("\n");
+}
+
+/** Конвертация MS Office (COM через powershell). Возвращает { ok, error? } */
+async function convertWithMsOffice(kind, inputPath, outPath) {
+  const script = buildOfficeComScript(kind, inputPath, outPath);
+  const res = await runTool(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    OFFICE_TIMEOUT_MS
+  );
+  if (res.ok && fileExistsAndNotEmpty(outPath)) return { ok: true };
+  if (res.timedOut) {
+    return { ok: false, error: "Microsoft Office не ответил за 3 минуты (возможно, в самом Office открыт диалог/окно)." };
+  }
+  return { ok: false, error: tailLine(res.stderr) || `Microsoft Office завершился с кодом ${res.code}` };
+}
+
+/** Путь в file://-URL (для -env:UserInstallation LibreOffice; пробелы экранируются) */
+function toFileUrl(p) {
+  const parts = String(p).split(path.sep).map(encodeURIComponent).join("/");
+  return "file://" + (path.sep === "\\" ? "/" : "") + parts;
+}
+
+/** PDF-файлы каталога, отсортированные по свежести (новые — первыми) */
+function listPdfs(dir) {
+  try {
+    return fs
+      .readdirSync(dir)
+      .filter((f) => f.toLowerCase().endsWith(".pdf"))
+      .map((f) => {
+        const full = path.join(dir, f);
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(full).mtimeMs;
+        } catch {}
+        return { full, mtime };
+      })
+      .sort((a, b) => b.mtime - a.mtime)
+      .map((x) => x.full);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Конвертация через LibreOffice: soffice --headless --norestore --convert-to pdf.
+ * -env:UserInstallation=file:///<уникальный каталог> изолирует профиль — иначе
+ * LibreOffice «не отвечает», если параллельно запущен его GUI-экземпляр.
+ */
+async function convertWithSoffice(sofficePath, inputPath, outDir) {
+  const profileDir = path.join(outDir, "lo-profile");
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+  } catch {}
+  const args = [
+    "--headless",
+    "--norestore",
+    `-env:UserInstallation=${toFileUrl(profileDir)}`,
+    "--convert-to",
+    "pdf",
+    "--outdir",
+    outDir,
+    inputPath,
+  ];
+  const res = await runTool(sofficePath, args, OFFICE_TIMEOUT_MS);
+  const expected = path.join(
+    outDir,
+    path.basename(inputPath).replace(/\.[^.\\/]+$/, "") + ".pdf"
+  );
+  if (fileExistsAndNotEmpty(expected)) return { ok: true, pdfPath: expected };
+  // soffice мог назвать результат иначе (юникод в имени и т.п.)
+  const pdfs = listPdfs(outDir);
+  if (pdfs.length === 1) return { ok: true, pdfPath: pdfs[0] };
+  if (res.timedOut) {
+    return { ok: false, error: "LibreOffice не ответил за 3 минуты (возможно, запущен его графический экземпляр — закройте его и повторите)." };
+  }
+  return { ok: false, error: tailLine(res.stderr) || `LibreOffice завершился с кодом ${res.code}` };
+}
+
+/** Сообщение о полном провале конвертации: что пробовали и что ставить */
+function officeFailureMessage(tried, engines) {
+  const lines = ["Не удалось преобразовать документ в PDF."];
+  if (tried.length) lines.push("Пробовались движки: " + tried.join(", ") + ".");
+  const hasMs = engines.msWord || engines.msExcel || engines.msPowerPoint;
+  if (!engines.soffice && !hasMs) {
+    lines.push(
+      "На компьютере не найден ни Microsoft Office, ни LibreOffice.",
+      "Установите LibreOffice и повторите попытку:",
+      "  · РЕД ОС / RHEL: sudo dnf install libreoffice",
+      "  · Debian / Ubuntu: sudo apt install libreoffice",
+      "  · Windows: https://www.libreoffice.org/download/"
+    );
+  } else {
+    lines.push("Проверьте, что документ не защищён паролем, и попробуйте ещё раз.");
+  }
+  return lines.join("\n");
+}
+
+ipcMain.handle("import-office-doc", async () => {
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const { canceled, filePaths } = await dialog.showOpenDialog(parent, {
+    title: "Открыть Office-документ",
+    filters: OFFICE_DIALOG_FILTERS,
+    properties: ["openFile"],
+  });
+  if (canceled || !filePaths[0]) {
+    return { ok: false, canceled: true, error: "Отменено пользователем" };
+  }
+  const inputPath = filePaths[0];
+  const ext = path.extname(inputPath).toLowerCase().replace(".", "");
+  const kind = OFFICE_EXT_KIND[ext];
+  if (!kind) {
+    return {
+      ok: false,
+      error: `Формат «.${ext}» не поддерживается. Доступны: doc/docx/docm/rtf, xls/xlsx/xlsm/csv, ppt/pptx/pptm, odt/ods/odp.`,
+    };
+  }
+
+  let engines;
+  try {
+    engines = await detectEngines();
+  } catch {
+    engines = { qpdf: null, soffice: null, msWord: false, msExcel: false, msPowerPoint: false, python: null };
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pdf-editor-office-"));
+  try {
+    const tried = [];
+    let pdfPath = null;
+    let lastError = "";
+
+    // a) Windows + соответствующее приложение MS Office → родная COM-конвертация
+    if (process.platform === "win32") {
+      const msOk =
+        kind === "word" ? engines.msWord
+        : kind === "excel" ? engines.msExcel
+        : kind === "powerpoint" ? engines.msPowerPoint
+        : false; // ODF открываем только через LibreOffice
+      if (msOk) {
+        tried.push(`${OFFICE_KIND_LABEL[kind]} (Microsoft Office)`);
+        const outPath = path.join(tmpDir, "converted.pdf");
+        const res = await convertWithMsOffice(kind, inputPath, outPath);
+        if (res.ok) pdfPath = outPath;
+        else lastError = res.error || lastError;
+      }
+    }
+
+    // b) Fallback на всех платформах: LibreOffice
+    if (!pdfPath && engines.soffice) {
+      tried.push("LibreOffice");
+      const res = await convertWithSoffice(engines.soffice, inputPath, tmpDir);
+      if (res.ok && res.pdfPath) pdfPath = res.pdfPath;
+      else lastError = res.error || lastError;
+    }
+
+    if (!pdfPath) {
+      console.error("[main] Office→PDF не удался:", lastError || "(без деталей)");
+      return { ok: false, error: officeFailureMessage(tried, engines) };
+    }
+
+    const data = fs.readFileSync(pdfPath);
+    if (!data.length) {
+      return { ok: false, error: officeFailureMessage(tried, engines) };
+    }
+    const baseName = path.basename(inputPath).replace(/\.[^.\\/]+$/, "");
+    // Байты отдаются рендереру как Uint8Array (структурное клонирование IPC),
+    // как у «open-pdf-file» и «consume-pending-file».
+    return {
+      ok: true,
+      filePath: inputPath,
+      fileName: baseName + ".pdf",
+      bytes: new Uint8Array(data),
+    };
+  } finally {
+    // временный каталог (включая профиль LibreOffice и результат) убираем
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+});
+
+// ── ROADMAP п. 6: веб-страница → PDF (скрытое окно Chromium) ─────────
+
+const WEB_TO_PDF_TIMEOUT_MS = 45_000;
+const WEB_TO_PDF_LATE_WAIT_MS = 1200; // ждём позднюю вёрстку/картинки после загрузки
+
+/** Понятные сообщения для типовых ошибок загрузки (did-fail-load) */
+const WEB_LOAD_ERRORS = {
+  "-105": "Не удалось найти сайт: проверьте адрес (DNS-имя не найдено).",
+  "-106": "Нет подключения к сети Интернет.",
+  "-7": "Сайт не отвечает — превышено время ожидания соединения.",
+  "-118": "Сайт не отвечает — превышено время ожидания соединения.",
+  "-109": "Сеть недоступна (адрес не достигнут).",
+  "-102": "Сайт отказал в соединении.",
+  "-101": "Соединение с сайтом сброшено.",
+  "-201": "Сертификат безопасности сайта недействителен.",
+  "-202": "Сертификат безопасности сайта недействителен.",
+  "-501": "Небезопасный ответ сайта (проблема с TLS/сертификатом).",
+};
+
+function mapWebLoadError(code, description) {
+  const mapped = WEB_LOAD_ERRORS[String(code)];
+  if (mapped) return mapped;
+  return `Не удалось загрузить страницу${description ? `: ${description}` : ""} (код ${code}).`;
+}
+
+/** http/https-URL из произвольной строки (без схемы → https://; file:/ftp: — запрет) */
+function normalizeWebUrl(raw) {
+  if (typeof raw !== "string") return null;
+  let s = raw.trim();
+  if (!s) return null;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) s = "https://" + s;
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  if (!parsed.hostname) return null;
+  return parsed.toString();
+}
+
+/** Имя файла из заголовка страницы (небезопасные для ФС символы → пробел) */
+function sanitizePdfName(title, fallbackHost) {
+  let name = String(title || "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!name) name = String(fallbackHost || "").trim();
+  if (!name) name = "web-page";
+  if (name.length > 100) name = name.slice(0, 100).trim();
+  name = name.replace(/[. ]+$/, ""); // точки в конце ломают имена на Windows
+  return (name || "web-page") + ".pdf";
+}
+
+let webToPdfBusy = false; // защита от параллельного запуска
+
+ipcMain.handle("web-to-pdf", async (_event, rawUrl) => {
+  if (webToPdfBusy) {
+    return { ok: false, error: "Предыдущая конвертация ещё выполняется — подождите несколько секунд." };
+  }
+  const url = normalizeWebUrl(rawUrl);
+  if (!url) {
+    return { ok: false, error: "Некорректный адрес. Поддерживаются только ссылки http:// и https://." };
+  }
+  webToPdfBusy = true;
+  let win = null;
+  try {
+    const outcome = await new Promise((resolve, reject) => {
+      let settled = false;
+      let globalTimer = null;
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        if (globalTimer) clearTimeout(globalTimer);
+        reject(new Error(error));
+      };
+
+      win = new BrowserWindow({
+        show: false, // скрытое окно: страница рендерится без отображения
+        width: 1280,
+        height: 900,
+        webPreferences: {
+          javascript: true,
+          sandbox: true,
+        },
+      });
+      win.webContents.setWindowOpenHandler(() => ({ action: "deny" })); // всплывающие окна запрещены
+
+      globalTimer = setTimeout(
+        () => fail("Не удалось загрузить страницу за 45 секунд (таймаут)."),
+        WEB_TO_PDF_TIMEOUT_MS
+      );
+
+      win.webContents.on("did-fail-load", (_e, errorCode, errorDescription, _validatedUrl, isMainFrame) => {
+        // ошибки подфреймов (реклама, счётчики) и отменённые загрузки не валидят конвертацию
+        if (!isMainFrame || errorCode === -3) return;
+        fail(mapWebLoadError(errorCode, errorDescription));
+      });
+
+      win.webContents.on("did-finish-load", () => {
+        // пауза на позднюю вёрстку, картинки и шрифты, затем печать в PDF
+        setTimeout(async () => {
+          try {
+            if (!win || win.isDestroyed()) return;
+            const buf = await win.webContents.printToPDF({
+              printBackground: true,
+              preferCSSPageSize: false,
+              pageSize: "A4",
+              margins: { marginType: "default" },
+            });
+            const title = win.isDestroyed() ? "" : win.webContents.getTitle();
+            let host = "";
+            try {
+              host = new URL(url).hostname;
+            } catch {}
+            if (!settled) {
+              settled = true;
+              if (globalTimer) clearTimeout(globalTimer);
+              resolve({ buf, title, host });
+            }
+          } catch (err) {
+            fail("Не удалось создать PDF из страницы: " + ((err && err.message) || err));
+          }
+        }, WEB_TO_PDF_LATE_WAIT_MS);
+      });
+
+      win.loadURL(url).catch((err) => fail("Не удалось открыть страницу: " + ((err && err.message) || err)));
+    });
+
+    const data = Buffer.from(outcome.buf);
+    if (!data.length) throw new Error("Получен пустой PDF — страница не напечатана.");
+    return {
+      ok: true,
+      bytes: new Uint8Array(data),
+      suggestedName: sanitizePdfName(outcome.title, outcome.host),
+      sourceUrl: url,
+    };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || String(err) };
+  } finally {
+    webToPdfBusy = false;
+    // скрытое окно уничтожается на всех путях (успех / ошибка / таймаут)
+    if (win && !win.isDestroyed()) {
+      try {
+        win.destroy();
+      } catch {}
+    }
+  }
+});
+
+// ── ROADMAP п. 5: оптимизация PDF внешним движком (qpdf / PyMuPDF) ───
+
+const OPTIMIZE_TIMEOUT_MS = 120_000;
+
+/** Кандидаты пути к скрипту pymupdf_optimize.py (dev-репозиторий и раскладки пакета) */
+function findPymupdfScript() {
+  const candidates = [
+    path.join(__dirname, "scripts", "pymupdf_optimize.py"),
+    path.join(APP_DIR, "electron", "scripts", "pymupdf_optimize.py"),
+    process.resourcesPath
+      ? path.join(process.resourcesPath, "app.asar.unpacked", "electron", "scripts", "pymupdf_optimize.py")
+      : null,
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return null;
+}
+
+/** Оптимизация через qpdf CLI: временные in/out-файлы, байты на выходе */
+async function qpdfOptimize(qpdfPath, input, level) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pdf-editor-optimize-"));
+  try {
+    const inPath = path.join(tmpDir, "input.pdf");
+    const outPath = path.join(tmpDir, "output.pdf");
+    fs.writeFileSync(inPath, input);
+    const args = [
+      "--compress-streams=y",
+      "--object-streams=generate",
+      "--recompress-flate",
+      `--compression-level=${level === "max" ? "9" : "6"}`,
+      "--decode-level=none",
+      inPath,
+      outPath,
+    ];
+    const res = await runTool(qpdfPath, args, OPTIMIZE_TIMEOUT_MS);
+    if (res.ok && fileExistsAndNotEmpty(outPath)) return fs.readFileSync(outPath);
+    if (res.timedOut) throw new Error("qpdf не ответил за 2 минуты");
+    throw new Error(tailLine(res.stderr) || `qpdf завершился с кодом ${res.code}`);
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+/** Оптимизация через PyMuPDF (python-скрипт) — если qpdf недоступен */
+async function pymupdfOptimize(pythonPath, input, level) {
+  const script = findPymupdfScript();
+  if (!script) throw new Error("Скрипт pymupdf_optimize.py не найден в комплекте приложения");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pdf-editor-pymupdf-"));
+  try {
+    const inPath = path.join(tmpDir, "input.pdf");
+    const outPath = path.join(tmpDir, "output.pdf");
+    fs.writeFileSync(inPath, input);
+    const res = await runTool(pythonPath, [script, inPath, outPath, level], OPTIMIZE_TIMEOUT_MS);
+    if (res.ok && fileExistsAndNotEmpty(outPath)) return fs.readFileSync(outPath);
+    if (res.timedOut) throw new Error("PyMuPDF не ответил за 2 минуты");
+    throw new Error(tailLine(res.stderr) || `python завершился с кодом ${res.code}`);
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+/**
+ * Оптимизация байтов PDF внешним движком. Рендерер при { ok: false }
+ * спокойно откатывается на встроенный пресет сжатия (pdf-lib).
+ */
+ipcMain.handle("optimize-pdf-bytes", async (_event, bytes, level) => {
+  const lvl = level === "max" ? "max" : "standard";
+  let engines;
+  try {
+    engines = await detectEngines();
+  } catch {
+    engines = null;
+  }
+  if (!engines) return { ok: false, reason: "no-engine" };
+  const input = Buffer.from(bytes ?? []);
+  if (!input.length) return { ok: false, reason: "engine-failed", error: "Получен пустой документ" };
+  const before = input.length;
+  const errors = [];
+
+  if (engines.qpdf) {
+    try {
+      const out = await qpdfOptimize(engines.qpdf, input, lvl);
+      return { ok: true, bytes: new Uint8Array(out), engine: "qpdf", before, after: out.length };
+    } catch (err) {
+      errors.push("qpdf: " + ((err && err.message) || err));
+    }
+  }
+  if (engines.pythonPymupdf && engines.python) {
+    try {
+      const out = await pymupdfOptimize(engines.python, input, lvl);
+      return { ok: true, bytes: new Uint8Array(out), engine: "pymupdf", before, after: out.length };
+    } catch (err) {
+      errors.push("PyMuPDF: " + ((err && err.message) || err));
+    }
+  }
+
+  if (errors.length) return { ok: false, reason: "engine-failed", error: errors.join("; ") };
+  return { ok: false, reason: "no-engine" };
+});
+
 // ── Состояние сохранения (п. 19): вместо опроса executeJavaScript ──
 let rendererState = { known: false, hasDocument: false, hasUnsavedChanges: false };
 
@@ -598,6 +1218,19 @@ function createMenu() {
       mainWindow.webContents.send("menu-action", action);
     }
   };
+  // Новые пункты меню шлют собственные каналы в ОКНО В ФОКУСЕ (а не только
+  // mainWindow): рендерер подписывается через electronAPI.onMenuOfficeImport /
+  // onMenuWebToPdf и сам вызывает соответствующие IPC-обработчики.
+  const sendToFocused = (channel) => {
+    const win = BrowserWindow.getFocusedWindow();
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(channel);
+      return;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(channel);
+    }
+  };
   // Недавние документы в меню (п. 20)
   const recents = loadRecents();
   const recentItems = recents.length
@@ -621,6 +1254,19 @@ function createMenu() {
           label: "Добавить PDF (склеить)",
           accelerator: "CmdOrCtrl+Shift+O",
           click: () => send("append"),
+        },
+        {
+          // ROADMAP п. 3: импорт Office-документов (Word/Excel/PowerPoint/ODF/RTF/CSV → PDF).
+          // Внимание: Ctrl+Shift+O занят «Добавить PDF», поэтому Office — Ctrl+Alt+O.
+          label: "Открыть Office-документ…",
+          accelerator: "CmdOrCtrl+Alt+O",
+          click: () => sendToFocused("menu:office-import"),
+        },
+        {
+          // ROADMAP п. 6: веб-страница → PDF (скрытое окно Chromium + printToPDF).
+          label: "Веб-страница в PDF…",
+          accelerator: "CmdOrCtrl+Shift+U",
+          click: () => sendToFocused("menu:web-to-pdf"),
         },
         {
           label: "Открыть недавние",

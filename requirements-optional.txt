@@ -1,0 +1,15 @@
+# Необязательные Python-движки «Редактора PDF» (ROADMAP п. 5).
+# Ставятся командой:  ./install-engines.sh   или вручную:
+#   pip3 install --user -r requirements-optional.txt
+#
+# Все пакеты опциональны: без них приложение работает штатно
+# (сжатие через qpdf/встроенный пресет, конвертация через LibreOffice).
+#
+# PyMuPDF (fitz) — оптимизация/починка PDF, если в системе нет qpdf.
+pymupdf>=1.24
+# pikepdf (обёртка libqpdf) — резервный слой для низкоуровневых PDF-операций.
+pikepdf>=8
+# RapidOCR + ONNX Runtime — распознавание текста на сканах (альтернатива
+# tesseract.js; задействуется, когда python найден и модуль присутствует).
+rapidocr>=2.0
+onnxruntime>=1.17

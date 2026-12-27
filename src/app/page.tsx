@@ -4,6 +4,17 @@ import React, { useEffect, useRef, useCallback, useState } from "react";
 import { PDFDocument, rgb, StandardFonts, degrees } from "pdf-lib";
 import { usePdfEditorStore, type PlacedFragment, type EraserStroke, type DrawingStroke, type TextAnnotation, type MarkAnnotation, type StickyNote, type PageAdjustment, type OcrWordItem } from "@/lib/pdf-store";
 import { ocrPage } from "@/lib/ocr-client";
+// ROADMAP п. 3/5/6: слой внешних движков (Office→PDF, веб-страница→PDF,
+// оптимизация сжатия qpdf/PyMuPDF). В веб-сборке клиент возвращает
+// { available: false } — вызывающий код спокойно продолжает работу.
+import {
+  importOfficeDocument,
+  webPageToPdf,
+  optimizePdfBytes,
+  onMenuOfficeImport,
+  onMenuWebToPdf,
+  type OptimizeLevel,
+} from "@/lib/engines-client";
 import { toast } from "@/hooks/use-toast";
 import { Toolbar } from "@/components/pdf-editor/toolbar";
 import { CanvasViewer } from "@/components/pdf-editor/canvas-viewer";
@@ -31,8 +42,9 @@ import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
-  Clipboard, Loader2, Crop, SunMedium, Printer, Contrast, Cpu,
+  Clipboard, Loader2, Crop, SunMedium, Printer, Contrast, Cpu, Globe,
 } from "lucide-react";
 import appPackage from "../../package.json";
 import { wrapAnnotationLines } from "@/lib/text-metrics";
@@ -41,6 +53,18 @@ import { renderPageToCanvas, nearestRotation90 } from "@/lib/page-render";
 import { applyFragmentEraserToImage } from "@/lib/fragment-erase";
 import { pruneFragmentEraser } from "@/lib/pdf-store";
 import { sanitizePdfMetadata } from "@/lib/pdf-utils";
+// П.1/п.2 ROADMAP: нативное редактирование текста (движок + координатные хелперы)
+import {
+  applyNativeTextEdits,
+  pdfRectToViewerRect,
+  type NativeFallback,
+} from "@/lib/pdf-text-edit";
+
+/** Цвет {r,g,b} 0..1 → CSS rgb() для канвас-слоёв сохранения */
+function nativeColorToCss(c: { r: number; g: number; b: number }): string {
+  const ch = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+  return `rgb(${ch(c.r)}, ${ch(c.g)}, ${ch(c.b)})`;
+}
 
 const FONT_MAP: Record<string, string> = {
   "Times New Roman": "TimesRoman",
@@ -743,8 +767,57 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
 
   if (!pdfBytes || !pdfJsDoc) throw new Error("Документ не открыт");
 
+  // ══ П.1/п.2 ROADMAP: НАТИВНЫЕ ПРАВКИ ТЕКСТА ══
+  // До растеризации/копирования страниц правки применяются к ИСХОДНЫМ
+  // байтам документа (пересборка content stream). Страницы, где после
+  // этого нет оверлеев, копируются «как есть» и остаются векторными —
+  // текст в файле действительно заменён, а не нарисован поверх картинки.
+  // Учитываются только правки, привязанные к текущим байтам (pdfFileRef):
+  // после структурных операций (склейка/обрезка/удаление страниц) устаревшие
+  // правки отбрасываются, а после undo, вернувшего те же байты, живут снова.
+  const nativeRecords = targetSource === "primary"
+    ? s.nativeTextEdits.filter((r) => r.pdfFileRef === s.pdfFile)
+    : [];
+  let effectiveBytes = pdfBytes;
+  let nativeFallbacks: NativeFallback[] = [];
+  if (nativeRecords.length > 0) {
+    try {
+      const nativeRes = await applyNativeTextEdits(pdfBytes, nativeRecords);
+      effectiveBytes = nativeRes.bytes;
+      nativeFallbacks = nativeRes.fallback;
+    } catch (err) {
+      // Движок не бросает исключений, но перестрахуемся: без нативных правок
+      // документ сохраняется как раньше (правки уходят в fallback ниже)
+      console.warn("Нативные правки текста не применены:", err);
+    }
+  }
+  const nativeBytesChanged = effectiveBytes !== pdfBytes;
+
+  // Для растеризации страниц нужен pdf.js-документ из ПРАВЛЕННЫХ байтов —
+  // иначе в JPEG уйдёт исходный (неправленный) текст. Временный документ
+  // создаётся только если байты действительно менялись.
+  let renderJsDoc: any = pdfJsDoc;
+  let tempJsDoc: { destroy?: () => void } | null = null;
+
   try {
-    const pdfDoc = await PDFDocument.load(pdfBytes);
+    if (nativeBytesChanged) {
+      try {
+        const pdfjsLib = await import("pdfjs-dist");
+        pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+          "pdfjs-dist/build/pdf.worker.min.mjs",
+          import.meta.url,
+        ).toString();
+        tempJsDoc = await pdfjsLib.getDocument({ data: effectiveBytes.slice() }).promise;
+        renderJsDoc = tempJsDoc;
+      } catch (err) {
+        // Не смогли открыть правленные байты для рендера — растеризация
+        // пойдёт по оригиналу (нативные правки останутся в векторных копиях)
+        console.warn("Рендер правленных байтов недоступен:", err);
+        renderJsDoc = pdfJsDoc;
+      }
+    }
+
+    const pdfDoc = await PDFDocument.load(effectiveBytes);
     const newDoc = await PDFDocument.create();
     const renderScale = 3; // High quality (~216 DPI)
     const pageCount = pdfJsDoc.numPages;
@@ -765,6 +838,61 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
       const pageStickyNotes = stickyNotes.filter((n) => n.pageIndex === i);
       const pageAdj = adjustments[i];
 
+      // ══ П.2: FALLBACK-правки нативного текста этой страницы ══
+      // Движок не смог переписать текст нативно (некодируемые символы или
+      // смена гарнитуры) — исходный текст в потоке НЕ тронут. Закрываем его
+      // заплаткой цвета фона (механизм ластика) и рисуем новый текст
+      // оверлеем (механизм текстового слоя) через compositePageCanvas.
+      const pageFallbacks = nativeFallbacks.filter((f) => f.page === i);
+      const nativePatchRects: EraserStroke[] = [];
+      const nativeOverlayTexts: TextAnnotation[] = [];
+      if (pageFallbacks.length > 0) {
+        try {
+          const pdfjsPage = await renderJsDoc.getPage(i);
+          const baseRot = ((pdfjsPage.rotate || 0) % 360 + 360) % 360;
+          const effRot = ((baseRot + normalizedRot) % 360 + 360) % 360;
+          const plPage = pdfDoc.getPage(i - 1);
+          const { width: mbw, height: mbh } = plPage.getSize();
+          for (const f of pageFallbacks) {
+            // Заплатка: блок исходного текста (origX/origY) с запасом на
+            // выносные элементы — прямоугольная заплатка ластика
+            const pad = Math.max(1, f.obj.size * 0.1);
+            const patch = pdfRectToViewerRect(
+              f.obj.origX - pad,
+              f.obj.origY - f.obj.size * 0.3,
+              f.obj.width + 2 * pad,
+              f.obj.size * 1.35,
+              effRot, mbw, mbh,
+            );
+            nativePatchRects.push({
+              id: `ntf-${f.id}`,
+              source: targetSource,
+              pageIndex: i,
+              points: [],
+              brushSize: 0,
+              rect: { x: patch.x, y: patch.y, width: patch.w, height: patch.h },
+            });
+            // Оверлей-текст: ЗАПРОШЕННЫЙ текст на запрошенной позиции (x/y);
+            // textBaseline="top" — отступ ~0.8 кегля возвращает базовую линию
+            const baseView = pdfRectToViewerRect(f.obj.x, f.obj.y, 0, 0, effRot, mbw, mbh);
+            nativeOverlayTexts.push({
+              id: `ntf-t-${f.id}`,
+              source: targetSource,
+              pageIndex: i,
+              x: baseView.x,
+              y: baseView.y - f.obj.size * 0.8,
+              text: f.obj.text,
+              font: s.currentFont,
+              fontSize: f.obj.size,
+              color: nativeColorToCss(f.obj.colorRGB),
+            });
+          }
+        } catch (err) {
+          // Без координат страницы fallback не синтезировать — молча пропускаем
+          console.warn("Fallback нативной правки не синтезирован:", err);
+        }
+      }
+
       const hasModifications =
         pageFragments.length > 0 ||
         pageEraserStrokes.length > 0 ||
@@ -772,20 +900,22 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
         pageAnnotations.length > 0 ||
         pageMarks.length > 0 ||
         pageStickyNotes.length > 0 ||
+        nativePatchRects.length > 0 ||
+        nativeOverlayTexts.length > 0 ||
         normalizedRot !== 0 ||
         !!pageAdj;
 
       if (hasModifications) {
         // === IMAGE MODE: render page and bake all annotation layers ===
-        const compCanvas = await compositePageCanvas(pdfJsDoc, i, {
+        const compCanvas = await compositePageCanvas(renderJsDoc, i, {
           renderScale,
           rotation: normalizedRot,
           adjustment: pageAdj || null,
           fragments: pageFragments,
-          eraserStrokes: pageEraserStrokes,
+          eraserStrokes: [...pageEraserStrokes, ...nativePatchRects],
           fragmentEraser,
           drawingStrokes: pageDrawingStrokes,
-          textAnnotations: pageAnnotations,
+          textAnnotations: [...pageAnnotations, ...nativeOverlayTexts],
           marks: pageMarks,
           stickyNotes: pageStickyNotes,
         });
@@ -818,6 +948,15 @@ async function buildPdfBlob(targetSource: "primary" | "secondary"): Promise<Blob
   } catch (err) {
     console.error("Ошибка сохранения:", err);
     throw new Error("Не удалось собрать PDF: " + String(err));
+  } finally {
+    // Временный pdf.js-документ правленных байтов больше не нужен
+    if (tempJsDoc) {
+      try {
+        tempJsDoc.destroy?.();
+      } catch {
+        // уже освобождён — не критично
+      }
+    }
   }
 }
 
@@ -1407,6 +1546,41 @@ async function buildCompressedPdfBlob(
   }
 }
 
+/**
+ * ROADMAP п. 5: сборка сжатого PDF встроенным пресетом (buildCompressedPdfBlob)
+ * + попытка усилить результат внешним движком (qpdf / PyMuPDF, IPC
+ * «optimize-pdf-bytes»). Встроенный пресет — эталон и полный fallback:
+ * движки опциональны, поэтому при их отсутствии (веб-сборка, нет qpdf/
+ * python-модулей), ошибке или бо́льшем размере результата тихо используется
+ * встроенный результат — без тостов об ошибках.
+ */
+async function buildCompressedPdfBlobWithEngine(
+  dpi: number,
+  quality: number,
+  mode: "color" | "gray" | "bw",
+  level: OptimizeLevel,
+): Promise<Blob> {
+  const builtinBlob = await buildCompressedPdfBlob(dpi, quality, mode);
+  const builtin = new Uint8Array(await builtinBlob.arrayBuffer());
+  try {
+    const opt = await optimizePdfBytes(builtin, level);
+    if (opt.ok && opt.bytes && opt.bytes.byteLength < builtin.byteLength) {
+      toast({
+        title: t("Сжатие усилено внешним движком"),
+        description: t("Сжатие: движок {0}, {1} → {2}", [
+          opt.engine === "qpdf" ? "qpdf" : "PyMuPDF",
+          formatFileSize(opt.before ?? builtin.byteLength),
+          formatFileSize(opt.after ?? opt.bytes.byteLength),
+        ]),
+      });
+      return new Blob([opt.bytes as unknown as BlobPart], { type: "application/pdf" });
+    }
+  } catch {
+    // движок опционален — тихо остаёмся на встроенном результате
+  }
+  return new Blob([builtin as unknown as BlobPart], { type: "application/pdf" });
+}
+
 /** Экспорт страниц (с вшитыми слоями) как PNG/JPG внутри ZIP.
  *  Если страницы выделены в панели миниатюр — экспортируются только они. */
 async function buildImagesZipBlob(format: "png" | "jpg"): Promise<Blob> {
@@ -1671,6 +1845,79 @@ async function renderPrintPreview(
   }
 }
 
+/** Человекочитаемый размер файла (КБ/МБ) — как в compress-dialog.tsx */
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  return `${Math.round(bytes / 1024)} КБ`;
+}
+
+/**
+ * Общий путь «открыть PDF из байтов» (ROADMAP п. 3/6): нативное меню/диалог/
+ * argv (open-pdf-file, consume-pending-file), Office-импорт и «Веб-страница
+ * в PDF» — все грузят документ через store.loadPdf и сообщают результат тостом.
+ */
+function openPdfBytesAsDocument(name: string, data: Uint8Array): void {
+  try {
+    const buffer = data.slice().buffer as ArrayBuffer;
+    usePdfEditorStore
+      .getState()
+      .loadPdf(buffer, name || "документ.pdf")
+      .then(() => toast({ title: "Документ открыт", description: name }));
+  } catch (err) {
+    toast({
+      variant: "destructive",
+      title: "Не удалось открыть файл",
+      description: String(err),
+    });
+  }
+}
+
+/** Флаг: конвертация Office-документа уже идёт (не запускать повторно) */
+let officeImportBusy = false;
+
+/**
+ * ROADMAP п. 3: «Открыть Office-документ…» (Ctrl+Alt+O, нативное меню +
+ * строка меню + палитра команд). Диалог выбора Word/Excel/PowerPoint/ODF/
+ * RTF/CSV и конвертация внешним движком (LibreOffice / MS Office, IPC
+ * «import-office-doc») — может занять до ~3 минут, поэтому показываем
+ * toast-индикатор (его можно закрыть вручную). Результат открывается тем
+ * же путём, что и обычный PDF-файл (openPdfBytesAsDocument).
+ *
+ * Недавние НЕ записываем намеренно: у результата нет постоянного пути
+ * (временный PDF удаляется после конвертации), а путь источника — не PDF,
+ * и «Файл → Открыть недавние» пытался бы открыть .docx как PDF.
+ */
+async function runOfficeImport(): Promise<void> {
+  if (officeImportBusy) return;
+  officeImportBusy = true;
+  const progress = toast({
+    title: t("Преобразование Office-документа…"),
+    description: t("Конвертация выполняется внешним движком и может занять до 3 минут"),
+  });
+  try {
+    const res = await importOfficeDocument();
+    if (!res.available) {
+      // Веб-сборка: слоя движков нет (см. engines-client.ts)
+      toast({ title: t("Доступно в приложении для РЕД ОС") });
+      return;
+    }
+    if (res.canceled) return; // пользователь закрыл диалог выбора файла
+    if (!res.ok || !res.bytes) {
+      toast({
+        variant: "destructive",
+        title: t("Не удалось преобразовать Office-документ"),
+        description: res.error || t("Проверьте, что установлен LibreOffice."),
+      });
+      return;
+    }
+    openPdfBytesAsDocument(res.fileName || "документ.pdf", res.bytes);
+  } finally {
+    officeImportBusy = false;
+    progress.dismiss();
+  }
+}
+
 /** Окно диагностики памяти (п.18): метрики Electron + браузера */
 function MemoryMetricsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [data, setData] = useState<{
@@ -1746,6 +1993,87 @@ function MemoryMetricsDialog({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
+/**
+ * ROADMAP п. 6: окно «Веб-страница в PDF» (Ctrl+Shift+U, нативное меню +
+ * строка меню + палитра команд). Адрес конвертируется скрытым окном
+ * Chromium в main-процессе (IPC «web-to-pdf»); результат открывается
+ * как обычный PDF-документ (openPdfBytesAsDocument).
+ */
+function WebToPdfDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const handleConvert = useCallback(async () => {
+    const target = url.trim();
+    if (!target || busy) return;
+    setBusy(true);
+    try {
+      const res = await webPageToPdf(target);
+      if (!res.available) {
+        // Веб-сборка: слоя движков нет (см. engines-client.ts)
+        toast({ title: t("Доступно в приложении для РЕД ОС") });
+        return;
+      }
+      if (!res.ok || !res.bytes) {
+        toast({
+          variant: "destructive",
+          title: t("Не удалось преобразовать веб-страницу"),
+          description: res.error || t("Проверьте адрес и подключение к интернету."),
+        });
+        return;
+      }
+      onClose();
+      setUrl("");
+      openPdfBytesAsDocument(res.suggestedName || "веб-страница.pdf", res.bytes);
+    } finally {
+      setBusy(false);
+    }
+  }, [url, busy, onClose]);
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!busy && !o) onClose(); }}>
+      <DialogContent className="max-w-md" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <Globe className="h-4 w-4 text-emerald-600" /> {t("Веб-страница в PDF")}
+          </DialogTitle>
+          <DialogDescription>
+            {t("Страница будет преобразована в PDF с сохранением текста, изображений и макета")}
+          </DialogDescription>
+        </DialogHeader>
+        <Input
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder="https://"
+          inputMode="url"
+          autoFocus
+          disabled={busy}
+          className="h-9 text-sm"
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void handleConvert();
+            }
+          }}
+        />
+        <DialogFooter className="gap-2">
+          <Button variant="outline" onClick={() => { onClose(); setUrl(""); }} disabled={busy}>
+            {t("Отмена")}
+          </Button>
+          <Button
+            className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+            disabled={busy || !url.trim()}
+            onClick={() => void handleConvert()}
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {busy ? t("Преобразование веб-страницы…") : t("Преобразовать")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 /** П.21: переключатель языка интерфейса (ru/en) */
 /** Переключатель языка был в шапке — теперь в меню «Настройка» и окне «Настройки» (v2.1.0) */
 
@@ -1770,6 +2098,9 @@ export default function HomePage() {
   const [printPreviewBusy, setPrintPreviewBusy] = useState(false);
   const [printPreviewProgress, setPrintPreviewProgress] = useState(0);
   const [memoryDialogOpen, setMemoryDialogOpen] = useState(false);
+  // ROADMAP п. 6: окно «Веб-страница в PDF» (нативное меню Ctrl+Shift+U /
+  // строка меню / палитра команд)
+  const [webToPdfOpen, setWebToPdfOpen] = useState(false);
   const [helpDialogOpen, setHelpDialogOpen] = useState(false);
   const isElectron = typeof window !== "undefined" && !!(window as unknown as { electronAPI?: { isElectron?: boolean } }).electronAPI?.isElectron;
   const [activeTheme, setActiveTheme] = useState<string>(() => {
@@ -1813,6 +2144,10 @@ export default function HomePage() {
       const dpi = detail?.dpi || 150;
       const quality = typeof detail?.quality === "number" ? detail.quality : 0.85;
       const mode = detail?.mode === "gray" || detail?.mode === "bw" ? detail.mode : "color";
+      // ROADMAP п. 5: уровень для внешнего движка — пресет «максимальное
+      // сжатие» (96 DPI) → "max", остальные пресеты (100/150/200/300 DPI)
+      // → "standard". Встроенная сборка сжатия не меняется.
+      const engineLevel: OptimizeLevel = dpi <= 100 ? "max" : "standard";
       const s = usePdfEditorStore.getState();
       if (!s.pdfFile || !s.pdfJsDoc) return;
       requestSaveAs({
@@ -1821,7 +2156,7 @@ export default function HomePage() {
         accept: { "application/pdf": [".pdf"] },
         typeLabel: "PDF документ",
         scopeHint: "страницы будут преобразованы в изображения со слоями",
-        getBlob: () => buildCompressedPdfBlob(dpi, quality, mode),
+        getBlob: () => buildCompressedPdfBlobWithEngine(dpi, quality, mode, engineLevel),
       });
     };
     const handleCrop = () => autoCropCurrentPage();
@@ -1954,21 +2289,9 @@ export default function HomePage() {
     }).electronAPI;
     if (!api?.isElectron) return;
 
-    const openFromBytes = (name: string, data: Uint8Array) => {
-      try {
-        const buffer = data.slice().buffer as ArrayBuffer;
-        usePdfEditorStore
-          .getState()
-          .loadPdf(buffer, name || "документ.pdf")
-          .then(() => toast({ title: "Документ открыт", description: name }));
-      } catch (err) {
-        toast({
-          variant: "destructive",
-          title: "Не удалось открыть файл",
-          description: String(err),
-        });
-      }
-    };
+    // v2.1.8 (ROADMAP п. 3/6): общий путь «открыть PDF из байтов» вынесен в
+    // openPdfBytesAsDocument — его же используют Office-импорт и «Веб-страница в PDF»
+    const openFromBytes = openPdfBytesAsDocument;
 
     const offMenu = api.onMenuAction?.((action: string) => {
       switch (action) {
@@ -2005,6 +2328,25 @@ export default function HomePage() {
     return () => {
       offMenu?.();
       offOpen?.();
+    };
+  }, []);
+
+  // ── ROADMAP п. 3/6: Office-документ → PDF и веб-страница → PDF.
+  // Триггеры: нативное меню Electron («Файл → Открыть Office-документ…» /
+  // «Веб-страница в PDF…», Ctrl+Alt+O / Ctrl+Shift+U) и те же пункты строки
+  // меню и палитры команд (события окна «pdf-office-import» / «pdf-web-to-pdf»).
+  useEffect(() => {
+    const onOfficeImport = () => void runOfficeImport();
+    const onWebToPdf = () => setWebToPdfOpen(true);
+    window.addEventListener("pdf-office-import", onOfficeImport);
+    window.addEventListener("pdf-web-to-pdf", onWebToPdf);
+    const offOfficeMenu = onMenuOfficeImport(onOfficeImport);
+    const offWebMenu = onMenuWebToPdf(onWebToPdf);
+    return () => {
+      window.removeEventListener("pdf-office-import", onOfficeImport);
+      window.removeEventListener("pdf-web-to-pdf", onWebToPdf);
+      offOfficeMenu();
+      offWebMenu();
     };
   }, []);
 
@@ -2253,6 +2595,9 @@ export default function HomePage() {
 
       {/* П.18: окно метрик памяти (меню «Справка» в Electron) */}
       <MemoryMetricsDialog open={memoryDialogOpen} onClose={() => setMemoryDialogOpen(false)} />
+
+      {/* ROADMAP п. 6: окно «Веб-страница в PDF» (нативное меню Ctrl+Shift+U / строка меню) */}
+      <WebToPdfDialog open={webToPdfOpen} onClose={() => setWebToPdfOpen(false)} />
 
       {/* Предпросмотр печати — внутри приложения, без новых окон. Все страницы сразу. */}
       <Dialog open={!!printPreviewPages || printPreviewBusy} onOpenChange={(o) => { if (!o && !printPreviewBusy) setPrintPreviewPages(null); }}>

@@ -3,6 +3,7 @@ import { uint8ArrayToBase64, base64ToUint8Array, sanitizePdfMetadata } from "./p
 import { invalidatePageCache } from "./pdf-cache";
 import { toast } from "@/hooks/use-toast";
 import { t } from "./i18n";
+import type { NativeTextEdit } from "./pdf-text-edit";
 import {
   idbGetAllTemplates,
   idbPutTemplate,
@@ -48,7 +49,23 @@ function destroyPdfJsDoc(doc: unknown): void {
   }
 }
 
-export type ToolType = "select" | "text" | "eyedropper" | "crop" | "pan" | "paste" | "eraser" | "pen" | "lighten" | "darken" | "smooth" | "highlight" | "underline" | "strikethrough" | "sticky" | null;
+export type ToolType = "select" | "text" | "native-text" | "eyedropper" | "crop" | "pan" | "paste" | "eraser" | "pen" | "lighten" | "darken" | "smooth" | "highlight" | "underline" | "strikethrough" | "sticky" | null;
+
+/**
+ * Отложенная нативная правка текста (п.1/п.2 ROADMAP).
+ * Применяется к исходным байтам PDF при сохранении (pdf-text-edit.ts);
+ * pdfFileRef привязывает правку к КОНКРЕТНЫМ байтам документа — правки,
+ * сделанные до структурных операций (склейка, удаление страниц, обрезка),
+ * на сохранении отбрасываются как устаревшие, а после undo/redo,
+ * восстановившего те же байты, снова становятся действительными.
+ * docVersion — вспомогательный маркер версии для отладки/кэшей.
+ */
+export interface NativeTextRecord extends NativeTextEdit {
+  source: "primary";
+  docVersion: number;
+  /** Ссылка на байты документа на момент правки (строгое равенство ссылок) */
+  pdfFileRef: Uint8Array;
+}
 
 export interface TextAnnotation {
   id: string;
@@ -209,11 +226,12 @@ export interface UndoSnapshot {
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
   markAnnotations: MarkAnnotation[];
+  /** Отложенные нативные правки текста (п.1 ROADMAP) — применяются при сохранении */
+  nativeTextEdits: NativeTextRecord[];
   pageAdjustments: Record<number, PageAdjustment>;
   pageOrder: number[];
   totalPages: number;
   pdfFile: Uint8Array | null;
-  // Состояние «второго документа» (без прокси — байты шарятся по ссылке)
   secondaryPdfFile: Uint8Array | null;
   secondaryFileName: string;
   secondaryTotalPages: number;
@@ -266,6 +284,8 @@ export interface PdfEditorState {
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
   markAnnotations: MarkAnnotation[];
+  /** Отложенные нативные правки текста (п.1 ROADMAP) */
+  nativeTextEdits: NativeTextRecord[];
   pageAdjustments: Record<number, PageAdjustment>;
   secondaryPdfFile: Uint8Array | null;
   secondaryFileName: string;
@@ -390,6 +410,10 @@ export interface PdfEditorState {
   removeStickyNote: (id: string) => void;
   addMarkAnnotation: (mark: MarkAnnotation) => void;
   removeMarkAnnotation: (id: string) => void;
+  /** Отложить нативную правку текста (замена/перемещение/удаление исходного
+   *  текста — применяется к байтам PDF при сохранении, п.1 ROADMAP).
+   *  opts.key — коалесинг стрелок/серии микроправок в один слой отмены. */
+  addNativeTextEdit: (record: NativeTextRecord, opts?: { key?: string }) => void;
   saveSignatureTemplate: (template: SignatureTemplate) => void;
   removeSignatureTemplate: (id: string) => void;
   setSearchQuery: (query: string) => void;
@@ -549,6 +573,7 @@ interface TabSnapshot {
   drawingStrokes: DrawingStroke[];
   stickyNotes: StickyNote[];
   markAnnotations: MarkAnnotation[];
+  nativeTextEdits: NativeTextRecord[];
   pageAdjustments: Record<number, PageAdjustment>;
   historyStack: HistoryEntry[];
   historyIndex: number;
@@ -571,6 +596,7 @@ function emptyDocPatch(): Partial<PdfEditorState> {
     pageOrder: [], pageSelections: [], pageRotations: {},
     textAnnotations: [], placedFragments: [], eraserStrokes: [], fragmentEraser: {},
     drawingStrokes: [], stickyNotes: [], markAnnotations: [],
+    nativeTextEdits: [],
     pageAdjustments: {},
     searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
     ocrResults: {}, ocrDocVersion: -1,
@@ -596,6 +622,7 @@ function captureTabSnapshot(s: PdfEditorState): TabSnapshot {
     drawingStrokes: s.drawingStrokes.map((st) => ({ ...st, points: [...st.points] })),
     stickyNotes: s.stickyNotes.map((n) => ({ ...n })),
     markAnnotations: s.markAnnotations.map((m) => ({ ...m })),
+    nativeTextEdits: s.nativeTextEdits.map((e) => ({ ...e })),
     pageAdjustments: { ...s.pageAdjustments },
     // Последние TAB_HISTORY_KEEP слоёв — память ограничена
     historyStack: s.historyStack.slice(-TAB_HISTORY_KEEP).map((e) => ({ ...e })),
@@ -628,6 +655,7 @@ function restoreTabSnapshot(snap: TabSnapshot): Partial<PdfEditorState> {
     drawingStrokes: snap.drawingStrokes,
     stickyNotes: snap.stickyNotes,
     markAnnotations: snap.markAnnotations,
+    nativeTextEdits: snap.nativeTextEdits,
     pageAdjustments: snap.pageAdjustments,
     historyStack: snap.historyStack,
     historyIndex: snap.historyIndex,
@@ -690,6 +718,7 @@ function captureSnapshot(s: PdfEditorState): UndoSnapshot {
     drawingStrokes: s.drawingStrokes.map((st) => ({ ...st, points: [...st.points] })),
     stickyNotes: s.stickyNotes.map((n) => ({ ...n })),
     markAnnotations: s.markAnnotations.map((m) => ({ ...m })),
+    nativeTextEdits: s.nativeTextEdits.map((e) => ({ ...e })),
     pageAdjustments: { ...s.pageAdjustments },
     pageOrder: [...s.pageOrder],
     totalPages: s.totalPages,
@@ -713,6 +742,7 @@ function applySnapshot(snapshot: UndoSnapshot): Partial<PdfEditorState> {
     drawingStrokes: snapshot.drawingStrokes,
     stickyNotes: snapshot.stickyNotes,
     markAnnotations: snapshot.markAnnotations,
+    nativeTextEdits: snapshot.nativeTextEdits,
     pageAdjustments: snapshot.pageAdjustments,
     pageOrder: snapshot.pageOrder,
     totalPages: snapshot.totalPages,
@@ -842,6 +872,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
   drawingStrokes: [],
   stickyNotes: [],
   markAnnotations: [],
+  nativeTextEdits: [],
   pageAdjustments: {},
   secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
   secondaryTotalPages: 0, secondaryCurrentPage: 1, secondaryPageSelections: [], showSecondary: false,
@@ -1028,6 +1059,8 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       drawingStrokes: get().drawingStrokes.filter((s) => s.source !== "primary"),
       stickyNotes: get().stickyNotes.filter((n) => n.source !== "primary"),
       markAnnotations: get().markAnnotations.filter((m) => m.source !== "primary"),
+      // Нативные правки привязаны к байтам прежнего документа — с новым файлом несовместимы
+      nativeTextEdits: [],
       searchQuery: "", searchMatches: [], flatSearchItems: [], searchCurrentMatchIndex: -1,
       ocrResults: {}, ocrDocVersion: -1,
       historyStack: [], historyIndex: 0, canUndo: false, canRedo: false,
@@ -1049,6 +1082,7 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
       activeTool: null, zoomLevel: 1.0,
       textAnnotations: [], placedFragments: [], eraserStrokes: [], fragmentEraser: {},
       drawingStrokes: [], stickyNotes: [], markAnnotations: [],
+      nativeTextEdits: [],
       pageAdjustments: {},
       selectedFragment: null, clipboardFragment: null,
       secondaryPdfFile: null, secondaryFileName: "", secondaryPdfJsDoc: null,
@@ -1885,6 +1919,19 @@ export const usePdfEditorStore = create<PdfEditorState>((set, get) => ({
     set((s) => ({
       markAnnotations: s.markAnnotations.filter((m) => m.id !== id),
     }));
+  },
+
+  addNativeTextEdit: (record, opts) => {
+    // Слой истории с коалесингом: серия стрелок/микроправок одного объекта
+    // сливается в один слой (как перемещение фрагмента мышью)
+    const labelByKind: Record<string, string> = {
+      replace: t("Правка текста (нативно)"),
+      move: t("Перемещение текста (нативно)"),
+      delete: t("Удаление текста (нативно)"),
+    };
+    const label = labelByKind[record.kind] || t("Правка текста (нативно)");
+    get().pushHistory(label, { key: opts?.key });
+    set((s) => ({ nativeTextEdits: [...s.nativeTextEdits, record] }));
   },
 
   saveSignatureTemplate: (template) => {
