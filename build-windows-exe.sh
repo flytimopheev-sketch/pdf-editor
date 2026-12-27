@@ -101,7 +101,10 @@ cat > "$STAGE/package.json" << PKG
   "description": "Редактор PDF — настольный редактор PDF-документов для РЕД ОС",
   "main": "electron/main.js",
   "license": "MIT",
-  "author": "flytimopheev-sketch"
+  "author": "flytimopheev-sketch",
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
 }
 PKG
 
